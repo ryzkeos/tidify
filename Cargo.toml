@@ -1,0 +1,14 @@
+[package]
+name = "tidify"
+version = "0.2.2"
+edition = "2021"
+rust-version = "1.63"
+description = "tiny, forgiving input reading for rust: tokens, lines and typed values from stdin or any reader"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ryzkeos/tidify"
+readme = "README.md"
+keywords = ["input", "stdin", "parsing", "scanner", "cli"]
+categories = ["command-line-interface", "parsing"]
+exclude = [".github/", ".gitignore"]
+
+[dependencies]
