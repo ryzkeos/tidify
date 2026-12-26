@@ -1,6 +1,6 @@
 [package]
 name = "tidify"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.70"
 description = "tidy input handling for rust: read tokens, lines and typed values from stdin or any reader"
