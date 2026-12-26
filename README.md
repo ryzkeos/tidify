@@ -1,6 +1,6 @@
 # tidify
 
-tiny, forgiving input reading for rust.
+tidy input handling for rust.
 
 ## About
 
@@ -83,7 +83,5 @@ rules worth knowing:
 ## Version history
 
 - v0.1: first release
-- v0.2: pipe safe output: `out`, `outln`, `on_pipe`
-- v0.2.1: `say!` family, error helpers, files and paths, process and env, short forms; removed the `println!` replacements
-- v0.2.2: author and repository moved to ryzkeos
-- v0.3.3: new, shorter names; scans read one value per line; added `copy_dir`, `move_dir`, `move_file`. minimum rust is now 1.70. breaks code written for v0.2
+- v0.2: pipe safe output, `say!` macros, error helpers, file and path helpers, process and env helpers
+- v0.3: shorter names, one value per line for scans, `scanmap`, `scanrow`, faster output, `copy_dir`, `move_dir`, `move_file`. minimum rust is 1.70. breaks code written for v0.2
