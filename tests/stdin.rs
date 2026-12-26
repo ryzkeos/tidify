@@ -192,3 +192,11 @@ fn copying_a_file_onto_itself_keeps_it() {
     assert_eq!(read_file(&p).unwrap(), "hello");
     std::fs::remove_file(&p).unwrap();
 }
+
+#[test]
+fn scanning_a_vec_takes_the_whole_line() {
+    let mut inp = input::new("\n1 2 3\n4 5\n".as_bytes());
+    let v: vec<i64> = inp.scan().unwrap();
+    assert_eq!(v, [1, 2, 3]);
+    assert_eq!(inp.int().unwrap(), 4);
+}

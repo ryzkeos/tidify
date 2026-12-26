@@ -68,7 +68,7 @@ assert_eq!(inp.int()?, 3); // the 4 is thrown away
 
 rules worth knowing:
 
-- `scan`, `int`, `flt`, `str` and `chr` take the first value on a line and drop the rest. blank lines are skipped.
+- `scan`, `int`, `flt`, `str` and `chr` take the first value on a line and drop the rest. blank lines are skipped. `scan::<vec<_>>` takes the whole line.
 - the `re` forms ask again on a bad or blank line.
 - for several values on one line, use `parse(&scanln()?)`.
 - `error` does not implement `std::error::Error`. it converts into `Box<dyn Error>` and works as the error of `fn main`.
@@ -87,3 +87,4 @@ rules worth knowing:
 - v0.3.1: fixed prompts from `print!` and `out!` not showing before input is read
 - v0.3.2: fixed `copy_file` emptying a file copied onto itself
 - v0.3.3: fixed `println!` output showing before earlier `outln!` output when piped
+- v0.3.4: fixed `scan` returning only the first item for a `vec`

@@ -346,4 +346,4 @@ exit(0);
 
 ## Readable types
 
-Numbers, `char`, `string`, `bool` (`y`, `yes`, `n`, `no`, and more), `pathbuf`, IP and socket addresses, and `vec<T>` of these. `scan` takes one value only. For many values on a line, use `scanrow`.
+Numbers, `char`, `string`, `bool` (`y`, `yes`, `n`, `no`, and more), `pathbuf`, IP and socket addresses, and `vec<T>` of these. `scan` takes one value, or the whole line for `vec<T>`. For many values on a line, use `scanrow`.
