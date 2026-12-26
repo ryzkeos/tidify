@@ -791,7 +791,7 @@ fn drain(buf: &mut vec<u8>) -> io::Result<()> {
 }
 
 fn flush_out() {
-    let r = drain(&mut pending());
+    let r = drain(&mut pending()).and_then(|_| io::stdout().flush());
     pipe_check(r, "stdout");
 }
 
