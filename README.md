@@ -14,7 +14,7 @@ read numbers, words and lines from stdin with one call each. no setup, no boiler
 - `out!`, `outln!`, `errln!` that never panic on a closed pipe (`./prog | head -1`)
 - `parse`, `split`, `join` for strings, `val_from_str!` for your own types
 - `throw!`, `run`, `.ctx`, `.ctx_with` for errors
-- file, folder and path helpers, including `copy_dir`, `move_dir` and `move_file`
+- file, folder and path helpers, including `copy_dir`, `move_dir` and `mv`
 - `args`, `arg`, `env_get!`, `cwd`, `cmd`, `exit` for process and env
 - `input` reads from any `BufRead`, so your code can be tested with plain text
 - lowercase aliases for common std types in `import` (`vec`, `string`, `ok`, `err`, ...)
@@ -89,3 +89,4 @@ rules worth knowing:
 - v0.3.3: fixed `println!` output showing before earlier `outln!` output when piped
 - v0.3.4: fixed `scan` returning only the first item for a `vec`
 - v0.3.5: fixed files starting with a BOM failing to parse
+- v0.3.6: shorter names: `read`, `write`, `append`, `ls`, `mkdir`, `rm`, `cp`, `mv`. the old names are gone

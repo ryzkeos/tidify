@@ -1,7 +1,7 @@
 # TIDIFY (Rust Crate to Simplify the Syntaxes).
 ### Created By: John Ruenz - Keos under Arkeos Legacies.
 
-For Tidify 0.3.0, start every program with `use tidify::import::*;`. It needs Rust 1.70 or newer. Most lines below go inside a function that returns `res<()>`.
+For Tidify 0.3.6, start every program with `use tidify::import::*;`. It needs Rust 1.70 or newer. Most lines below go inside a function that returns `res<()>`.
 
 ## Starter
 
@@ -227,38 +227,38 @@ let b = parse::<u32>("x").ctx_with(|| format!("row {}", 5))?;
 
 If a file action fails, the error message names the path.
 
-**`read_file`** gives the whole file as one text. **`read_lines`** gives it as a list, one item per line.
+**`read`** gives the whole file as one text. **`read_lines`** gives it as a list, one item per line.
 
 ```rust
-let t = read_file("a.txt")?;
+let t = read("a.txt")?;
 let v = read_lines("a.txt")?;
 ```
 
-**`write_file`** replaces everything in the file, and creates it if missing. **`append_file`** keeps the old content and adds to the end.
+**`write`** replaces everything in the file, and creates it if missing. **`append`** keeps the old content and adds to the end.
 
 ```rust
-write_file("a.txt", "hi\n")?;
-append_file("a.txt", "more\n")?;
+write("a.txt", "hi\n")?;
+append("a.txt", "more\n")?;
 ```
 
-**`copy_file`** makes a copy. **`move_file`** moves or renames a file, and replaces a file that is already there.
+**`cp`** makes a copy. **`mv`** moves or renames a file, and replaces a file that is already there.
 
 ```rust
-copy_file("a.txt", "b.txt")?;
-move_file("b.txt", "c.txt")?;
+cp("a.txt", "b.txt")?;
+mv("b.txt", "c.txt")?;
 ```
 
-**`remove`** deletes a file, or a folder **with everything inside it**, with no undo.
+**`rm`** deletes a file, or a folder **with everything inside it**, with no undo.
 
 ```rust
-remove("c.txt")?;
+rm("c.txt")?;
 ```
 
-**`make_dir`** creates a folder and any missing parent folders. **`list_dir`** gives what is inside a folder, sorted.
+**`mkdir`** creates a folder and any missing parent folders. **`ls`** gives what is inside a folder, sorted.
 
 ```rust
-make_dir("out/logs")?;
-let items = list_dir(".")?;
+mkdir("out/logs")?;
+let items = ls(".")?;
 ```
 
 **`copy_dir`** copies a folder with everything inside. Files with the same name are replaced. A link to another folder stops it with an error. **`move_dir`** moves or renames a folder. When moving to another drive, the new folder must not exist yet.

@@ -200,11 +200,11 @@ pub mod import {
 
     pub use crate::context as _;
     pub use crate::{
-        append_file, arg, args, chr, cmd, copy_dir, copy_file, cwd, env_get, errln, error, exists,
-        exit, file_ext, file_name, file_stem, flt, input, int, is_dir, is_file, join, join_path,
-        list_dir, make_dir, move_dir, move_file, open_input, parent_dir, parse, read_file,
-        read_lines, rechr, reflt, reint, remove, res, rescan, restr, run, scan, scanln, scanlns,
-        scanmap, scanrow, scantxt, split, str, throw, val, val_from_str, write_file,
+        append, arg, args, chr, cmd, copy_dir, cp, cwd, env_get, errln, error, exists, exit,
+        file_ext, file_name, file_stem, flt, input, int, is_dir, is_file, join, join_path, ls,
+        mkdir, move_dir, mv, open_input, parent_dir, parse, read, read_lines, rechr, reflt, reint,
+        res, rescan, restr, rm, run, scan, scanln, scanlns, scanmap, scanrow, scantxt, split, str,
+        throw, val, val_from_str, write,
     };
     pub use crate::{out, outln};
 }
@@ -919,12 +919,12 @@ fn io_fail<T>(what: &str, p: &path, e: io::Error) -> res<T> {
 /// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
-///     let t = read_file("notes.txt")?;
+///     let t = read("notes.txt")?;
 ///     outln!("{}", t.len());
 ///     ok(())
 /// }
 /// ```
-pub fn read_file<P: AsRef<path>>(p: P) -> res<string> {
+pub fn read<P: AsRef<path>>(p: P) -> res<string> {
     let p = p.as_ref();
     let mut s = std::fs::read_to_string(p).or_else(|e| io_fail("read", p, e))?;
     strip_bom(&mut s);
@@ -944,7 +944,7 @@ pub fn read_file<P: AsRef<path>>(p: P) -> res<string> {
 /// }
 /// ```
 pub fn read_lines<P: AsRef<path>>(p: P) -> res<vec<string>> {
-    ok(read_file(p)?.lines().map(string::from).collect())
+    ok(read(p)?.lines().map(string::from).collect())
 }
 
 /// opens a file as an [`input`], to read tokens and lines from it.
@@ -974,10 +974,10 @@ pub fn open_input<P: AsRef<path>>(p: P) -> res<input<io::BufReader<std::fs::File
 /// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
-///     write_file("out.txt", "hello\n")
+///     write("out.txt", "hello\n")
 /// }
 /// ```
-pub fn write_file<P: AsRef<path>, C: AsRef<[u8]>>(p: P, data: C) -> res<()> {
+pub fn write<P: AsRef<path>, C: AsRef<[u8]>>(p: P, data: C) -> res<()> {
     let p = p.as_ref();
     std::fs::write(p, data).or_else(|e| io_fail("write", p, e))
 }
@@ -988,10 +988,10 @@ pub fn write_file<P: AsRef<path>, C: AsRef<[u8]>>(p: P, data: C) -> res<()> {
 /// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
-///     append_file("log.txt", "started\n")
+///     append("log.txt", "started\n")
 /// }
 /// ```
-pub fn append_file<P: AsRef<path>, C: AsRef<[u8]>>(p: P, data: C) -> res<()> {
+pub fn append<P: AsRef<path>, C: AsRef<[u8]>>(p: P, data: C) -> res<()> {
     let p = p.as_ref();
     let f = std::fs::OpenOptions::new()
         .append(true)
@@ -1011,13 +1011,13 @@ pub fn append_file<P: AsRef<path>, C: AsRef<[u8]>>(p: P, data: C) -> res<()> {
 /// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
-///     for f in list_dir(".")? {
+///     for f in ls(".")? {
 ///         outln!("{}", f.display());
 ///     }
 ///     ok(())
 /// }
 /// ```
-pub fn list_dir<P: AsRef<path>>(p: P) -> res<vec<pathbuf>> {
+pub fn ls<P: AsRef<path>>(p: P) -> res<vec<pathbuf>> {
     let p = p.as_ref();
     let rd = std::fs::read_dir(p).or_else(|e| io_fail("list", p, e))?;
     let mut v = vec::new();
@@ -1034,10 +1034,10 @@ pub fn list_dir<P: AsRef<path>>(p: P) -> res<vec<pathbuf>> {
 /// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
-///     make_dir("out/reports")
+///     mkdir("out/reports")
 /// }
 /// ```
-pub fn make_dir<P: AsRef<path>>(p: P) -> res<()> {
+pub fn mkdir<P: AsRef<path>>(p: P) -> res<()> {
     let p = p.as_ref();
     std::fs::create_dir_all(p).or_else(|e| io_fail("create", p, e))
 }
@@ -1048,10 +1048,10 @@ pub fn make_dir<P: AsRef<path>>(p: P) -> res<()> {
 /// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
-///     remove("old.txt")
+///     rm("old.txt")
 /// }
 /// ```
-pub fn remove<P: AsRef<path>>(p: P) -> res<()> {
+pub fn rm<P: AsRef<path>>(p: P) -> res<()> {
     let p = p.as_ref();
     let meta = std::fs::symlink_metadata(p).or_else(|e| io_fail("remove", p, e))?;
     let r = if meta.is_dir() {
@@ -1068,10 +1068,10 @@ pub fn remove<P: AsRef<path>>(p: P) -> res<()> {
 /// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
-///     copy_file("a.txt", "b.txt")
+///     cp("a.txt", "b.txt")
 /// }
 /// ```
-pub fn copy_file<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
+pub fn cp<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
     let (from, to) = (from.as_ref(), to.as_ref());
     if same_file(from, to) {
         throw!("cannot copy '{}' onto itself", from.display());
@@ -1087,10 +1087,10 @@ pub fn copy_file<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
 /// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
-///     move_file("a.txt", "old/a.txt")
+///     mv("a.txt", "old/a.txt")
 /// }
 /// ```
-pub fn move_file<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
+pub fn mv<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
     let (from, to) = (from.as_ref(), to.as_ref());
     if from.is_dir() {
         throw!(
@@ -1101,8 +1101,8 @@ pub fn move_file<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
     match std::fs::rename(from, to) {
         ok(()) => ok(()),
         err(e) if other_drive(&e) => {
-            copy_file(from, to)?;
-            remove(from)
+            cp(from, to)?;
+            rm(from)
         }
         err(e) => io_fail("move", from, e),
     }
@@ -1141,8 +1141,8 @@ pub fn copy_dir<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
 }
 
 fn copy_tree(from: &path, to: &path) -> res<()> {
-    make_dir(to)?;
-    for p in list_dir(from)? {
+    mkdir(to)?;
+    for p in ls(from)? {
         let name = match p.file_name() {
             some(n) => n,
             none => continue,
@@ -1154,7 +1154,7 @@ fn copy_tree(from: &path, to: &path) -> res<()> {
         } else if p.is_dir() {
             throw!("cannot copy '{}': it is a link to a folder", p.display());
         } else {
-            copy_file(&p, &dest)?;
+            cp(&p, &dest)?;
         }
     }
     ok(())
@@ -1182,7 +1182,7 @@ pub fn move_dir<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
                 throw!("cannot move to '{}': it already exists", to.display());
             }
             copy_dir(from, to)?;
-            remove(from)
+            rm(from)
         }
         err(e) => io_fail("move", from, e),
     }
@@ -1625,7 +1625,7 @@ mod tests {
     fn scratch(name: &str) -> pathbuf {
         let d = std::env::temp_dir().join(format!("tidify_{}_{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        make_dir(&d).unwrap();
+        mkdir(&d).unwrap();
         d
     }
 
@@ -1633,27 +1633,27 @@ mod tests {
     fn copy_and_move() {
         let d = scratch("move");
         let a = d.join("a");
-        make_dir(a.join("sub")).unwrap();
-        write_file(a.join("sub/f.txt"), "hi").unwrap();
+        mkdir(a.join("sub")).unwrap();
+        write(a.join("sub/f.txt"), "hi").unwrap();
 
         copy_dir(&a, d.join("b")).unwrap();
-        assert_eq!(read_file(d.join("b/sub/f.txt")).unwrap(), "hi");
+        assert_eq!(read(d.join("b/sub/f.txt")).unwrap(), "hi");
         assert!(a.exists());
 
         move_dir(d.join("b"), d.join("c")).unwrap();
         assert!(!d.join("b").exists() && d.join("c/sub/f.txt").is_file());
 
-        move_file(d.join("c/sub/f.txt"), d.join("g.txt")).unwrap();
+        mv(d.join("c/sub/f.txt"), d.join("g.txt")).unwrap();
         assert!(!d.join("c/sub/f.txt").exists());
-        assert_eq!(read_file(d.join("g.txt")).unwrap(), "hi");
+        assert_eq!(read(d.join("g.txt")).unwrap(), "hi");
 
-        assert!(move_file(&a, d.join("x")).is_err());
+        assert!(mv(&a, d.join("x")).is_err());
         assert!(move_dir(d.join("g.txt"), d.join("x")).is_err());
         assert!(copy_dir(d.join("g.txt"), d.join("x")).is_err());
         assert!(copy_dir(&a, a.join("inside/deeper")).is_err());
         assert!(copy_dir(&a, &a).is_err());
         assert!(!a.join("inside").exists());
-        remove(&d).unwrap();
+        rm(&d).unwrap();
     }
 
     #[test]
