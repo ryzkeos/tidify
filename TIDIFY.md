@@ -1,7 +1,7 @@
 # TIDIFY (Rust Crate to Simplify the Syntaxes).
 ### Created By: John Ruenz - Keos under Arkeos Legacies.
 
-For Tidify 0.3.6, start every program with `use tidify::import::*;`. It needs Rust 1.70 or newer. Most lines below go inside a function that returns `res<()>`.
+For Tidify 0.3.7, start every program with `use tidify::import::*;`. It needs Rust 1.70 or newer. Most lines below go inside a function that returns `res<()>`.
 
 ## Starter
 
@@ -179,6 +179,8 @@ errln!("warning: low space");
 ```
 
 No `?` is needed. If you send output to another program, as in `./app | head -1`, and it stops reading early, your program ends silently.
+
+**Fast output:** inside `run`, output sent to a file or another program is written in large blocks. On the screen, lines still show right away. Inside `run`, do not mix these with Rust `print!`.
 
 ## Errors
 
