@@ -180,8 +180,6 @@ errln!("warning: low space");
 
 No `?` is needed. If you send output to another program, as in `./app | head -1`, and it stops reading early, your program ends silently.
 
-**Fast output:** inside `run`, output sent to a file or another program is written in large blocks. On the screen, lines still show right away. Inside `run`, do not mix these with Rust `print!`.
-
 ## Errors
 
 An error is a message that says what went wrong. The `?` mark means: if this failed, leave the function now and pass the error up.

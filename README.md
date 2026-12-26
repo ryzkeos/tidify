@@ -11,7 +11,7 @@ read numbers, words and lines from stdin with one call each. no setup, no boiler
 - `scanln`, `scanlns`, `scantxt` read one line, all lines or all text
 - `scanrow` reads one line into a `vec`, set or queue
 - `scanmap` reads `key value` lines into a `hashmap` or `btreemap`
-- `out!`, `outln!`, `errln!` that never panic on a closed pipe (`./prog | head -1`), and are fast inside `run`
+- `out!`, `outln!`, `errln!` that never panic on a closed pipe (`./prog | head -1`)
 - `parse`, `split`, `join` for strings, `val_from_str!` for your own types
 - `throw!`, `run`, `.ctx`, `.ctx_with` for errors
 - file, folder and path helpers, including `copy_dir`, `move_dir` and `move_file`
@@ -68,7 +68,6 @@ assert_eq!(inp.int()?, 3); // the 4 is thrown away
 
 rules worth knowing:
 
-- inside `run`, output to a pipe or file is written in large blocks. use `exit`, not `std::process::exit`, and do not mix `out!` with std `print!` there.
 - `scan`, `int`, `flt`, `str` and `chr` take the first value on a line and drop the rest. blank lines are skipped.
 - the `re` forms ask again on a bad or blank line.
 - for several values on one line, use `parse(&scanln()?)`.
@@ -87,3 +86,4 @@ rules worth knowing:
 - v0.3: shorter names, one value per line for scans, `scanmap`, `scanrow`, faster output, `copy_dir`, `move_dir`, `move_file`. minimum rust is 1.70. breaks code written for v0.2
 - v0.3.1: fixed prompts from `print!` and `out!` not showing before input is read
 - v0.3.2: fixed `copy_file` emptying a file copied onto itself
+- v0.3.3: fixed `println!` output showing before earlier `outln!` output when piped

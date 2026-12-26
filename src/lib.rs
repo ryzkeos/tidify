@@ -44,8 +44,7 @@
 #![warn(missing_docs)]
 
 use std::fmt;
-use std::io::{self, BufRead, IsTerminal, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::{self, BufRead, Write};
 
 use crate::import::{err, none, ok, option, path, pathbuf, result, some, string, vec};
 
@@ -769,50 +768,14 @@ fn write_to<W: Write>(mut w: W, a: fmt::Arguments<'_>, nl: bool) -> io::Result<(
     ok(())
 }
 
-/// true while `run` is collecting output.
-static COLLECT: AtomicBool = AtomicBool::new(false);
-/// output not written yet.
-static PENDING: std::sync::Mutex<vec<u8>> = std::sync::Mutex::new(vec::new());
-/// collected output is written when it reaches this size.
-const BLOCK: usize = 64 * 1024;
-
-fn pending() -> std::sync::MutexGuard<'static, vec<u8>> {
-    PENDING.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn drain(buf: &mut vec<u8>) -> io::Result<()> {
-    if buf.is_empty() {
-        return ok(());
-    }
-    let mut o = io::stdout().lock();
-    let r = o.write_all(buf).and_then(|_| o.flush());
-    buf.clear();
-    r
-}
-
 fn flush_out() {
-    let r = drain(&mut pending()).and_then(|_| io::stdout().flush());
-    pipe_check(r, "stdout");
+    pipe_check(io::stdout().flush(), "stdout");
 }
 
 /// backs `out!` and `outln!`, not public api.
 #[doc(hidden)]
 pub fn __print(a: fmt::Arguments<'_>, nl: bool) {
-    if !COLLECT.load(Ordering::Relaxed) {
-        pipe_check(write_to(io::stdout().lock(), a, nl), "stdout");
-        return;
-    }
-    // formatted before locking, so a `Display` that prints cannot deadlock
-    let text = a.to_string();
-    let mut buf = pending();
-    buf.extend_from_slice(text.as_bytes());
-    if nl {
-        buf.push(b'\n');
-    }
-    if buf.len() >= BLOCK {
-        let r = drain(&mut buf);
-        pipe_check(r, "stdout");
-    }
+    pipe_check(write_to(io::stdout().lock(), a, nl), "stdout");
 }
 
 /// backs `errln!`, not public api.
@@ -832,31 +795,6 @@ fn prompt(p: &str) {
 fn stdin() -> io::StdinLock<'static> {
     flush_out();
     io::stdin().lock()
-}
-
-/// turns collecting on until dropped, then writes what is left. dropping also
-/// happens on a panic.
-struct Collect {
-    before: bool,
-}
-
-impl Collect {
-    fn start() -> Collect {
-        let on = !io::stdout().is_terminal();
-        Collect {
-            before: COLLECT.swap(on, Ordering::Relaxed),
-        }
-    }
-}
-
-impl Drop for Collect {
-    fn drop(&mut self) {
-        if !self.before {
-            COLLECT.store(false, Ordering::Relaxed);
-            // errors are ignored so a panic message is never hidden
-            let _ = drain(&mut pending());
-        }
-    }
 }
 
 /// joins items with a separator, for printing lists.
@@ -945,10 +883,8 @@ impl<T> context<T> for option<T> {
 /// }
 /// ```
 pub fn run<F: FnOnce() -> res<()>>(f: F) {
-    let collect = Collect::start();
     let r = f();
     flush_out();
-    drop(collect);
     if let err(e) = r {
         let _ = writeln!(io::stderr(), "error: {}", e);
         std::process::exit(1);
