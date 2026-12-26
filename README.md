@@ -69,7 +69,7 @@ assert_eq!(inp.int()?, 3); // the 4 is thrown away
 rules worth knowing:
 
 - inside `run`, output to a pipe or file is written in large blocks. use `exit`, not `std::process::exit`, and do not mix `out!` with std `print!` there.
-- `scan`, `int`, `flt`, `str` and `chr` take the first value on a line and drop the rest. blank lines are skipped.
+- `scan`, `int`, `flt`, `str` and `chr` take the first value on a line and drop the rest. blank lines are skipped. `scan::<vec<_>>` takes the whole line.
 - the `re` forms ask again on a bad or blank line.
 - for several values on one line, use `parse(&scanln()?)`.
 - `error` does not implement `std::error::Error`. it converts into `Box<dyn Error>` and works as the error of `fn main`.
@@ -87,3 +87,4 @@ rules worth knowing:
 - v0.3: shorter names, one value per line for scans, `scanmap`, `scanrow`, faster output, `copy_dir`, `move_dir`, `move_file`. minimum rust is 1.70. breaks code written for v0.2
 - v0.3.1: fixed prompts from `print!` and `out!` not showing before input is read
 - v0.3.2: fixed `copy_file` emptying a file copied onto itself
+- v0.3.3: fixed `scan` returning only the first item for a `vec`

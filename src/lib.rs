@@ -270,6 +270,11 @@ fn item<T: val>(i: usize, x: &str) -> res<T> {
 pub trait val: Sized {
     /// converts text into a value. the text is not trimmed by the caller.
     fn from_text(s: &str) -> res<Self>;
+
+    #[doc(hidden)]
+    fn from_line(s: &str) -> res<Self> {
+        Self::from_text(s.split_whitespace().next().unwrap_or_default())
+    }
 }
 
 val_from_str!(
@@ -345,6 +350,10 @@ impl val for bool {
 
 /// reads whitespace separated items. errors name the item number.
 impl<T: val> val for vec<T> {
+    fn from_line(s: &str) -> res<vec<T>> {
+        Self::from_text(s)
+    }
+
     fn from_text(s: &str) -> res<vec<T>> {
         s.split_whitespace()
             .enumerate()
@@ -407,8 +416,9 @@ fn need_line<R: BufRead + ?Sized>(r: &mut R) -> res<string> {
 /// parses the first value of the next line that is not blank.
 fn first<T: val, R: BufRead + ?Sized>(r: &mut R) -> res<T> {
     loop {
-        if let some(x) = need_line(r)?.split_whitespace().next() {
-            return T::from_text(x);
+        let l = need_line(r)?;
+        if !l.trim().is_empty() {
+            return T::from_line(&l);
         }
     }
 }
@@ -461,9 +471,10 @@ fn again<T: val, R: BufRead + ?Sized>(r: &mut R, p: &str) -> res<T> {
     loop {
         prompt(p);
         let l = need_line(r)?;
-        let v = match l.split_whitespace().next() {
-            some(x) => T::from_text(x),
-            none => err(error("a value is needed".into())),
+        let v = if l.trim().is_empty() {
+            err(error("a value is needed".into()))
+        } else {
+            T::from_line(&l)
         };
         match v {
             ok(v) => return ok(v),
