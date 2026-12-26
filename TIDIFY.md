@@ -1,7 +1,7 @@
 # TIDIFY (Rust Crate to Simplify the Syntaxes).
 ### Created By: John Ruenz - Keos under Arkeos Legacies.
 
-For Tidify 0.3.3, start every program with `use tidify::import::*;`. It needs Rust 1.70 or newer. Most lines below go inside a function that returns `res<()>`.
+For Tidify 0.3.0, start every program with `use tidify::import::*;`. It needs Rust 1.70 or newer. Most lines below go inside a function that returns `res<()>`.
 
 ## Starter
 
