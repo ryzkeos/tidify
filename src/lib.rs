@@ -392,13 +392,13 @@ pub fn split<T: val>(s: &str, d: &str) -> res<vec<T>> {
         .collect()
 }
 
-/// reads one line without its ending. `none` at the end of input.
 fn strip_bom(s: &mut string) {
     if s.starts_with('\u{feff}') {
         s.remove(0);
     }
 }
 
+/// reads one line without its ending. `none` at the end of input.
 fn read_raw<R: BufRead + ?Sized>(r: &mut R) -> res<option<string>> {
     let mut l = string::new();
     if r.read_line(&mut l)? == 0 {
