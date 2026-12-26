@@ -88,3 +88,4 @@ rules worth knowing:
 - v0.3.1: fixed prompts from `print!` and `out!` not showing before input is read
 - v0.3.2: fixed `copy_file` emptying a file copied onto itself
 - v0.3.3: fixed `scan` returning only the first item for a `vec`
+- v0.3.4: fixed files starting with a BOM failing to parse
