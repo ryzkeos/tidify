@@ -393,11 +393,18 @@ pub fn split<T: val>(s: &str, d: &str) -> res<vec<T>> {
 }
 
 /// reads one line without its ending. `none` at the end of input.
+fn strip_bom(s: &mut string) {
+    if s.starts_with('\u{feff}') {
+        s.remove(0);
+    }
+}
+
 fn read_raw<R: BufRead + ?Sized>(r: &mut R) -> res<option<string>> {
     let mut l = string::new();
     if r.read_line(&mut l)? == 0 {
         return ok(none);
     }
+    strip_bom(&mut l);
     while l.ends_with('\n') || l.ends_with('\r') {
         l.pop();
     }
@@ -919,7 +926,9 @@ fn io_fail<T>(what: &str, p: &path, e: io::Error) -> res<T> {
 /// ```
 pub fn read_file<P: AsRef<path>>(p: P) -> res<string> {
     let p = p.as_ref();
-    std::fs::read_to_string(p).or_else(|e| io_fail("read", p, e))
+    let mut s = std::fs::read_to_string(p).or_else(|e| io_fail("read", p, e))?;
+    strip_bom(&mut s);
+    ok(s)
 }
 
 /// reads a file as lines, line endings removed.

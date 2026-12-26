@@ -200,3 +200,9 @@ fn scanning_a_vec_takes_the_whole_line() {
     assert_eq!(v, [1, 2, 3]);
     assert_eq!(inp.int().unwrap(), 4);
 }
+
+#[test]
+fn a_leading_bom_is_ignored() {
+    let mut inp = input::new("\u{feff}5\n".as_bytes());
+    assert_eq!(inp.int().unwrap(), 5);
+}

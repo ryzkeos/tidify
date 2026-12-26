@@ -88,3 +88,4 @@ rules worth knowing:
 - v0.3.2: fixed `copy_file` emptying a file copied onto itself
 - v0.3.3: fixed `println!` output showing before earlier `outln!` output when piped
 - v0.3.4: fixed `scan` returning only the first item for a `vec`
+- v0.3.5: fixed files starting with a BOM failing to parse
