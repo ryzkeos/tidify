@@ -229,11 +229,11 @@ let b = parse::<u32>("x").ctx_with(|| format!("row {}", 5))?;
 
 If a file action fails, the error message names the path.
 
-**`read`** gives the whole file as one text. **`read_lines`** gives it as a list, one item per line.
+**`read`** gives the whole file as one text. **`readln`** gives it as a list, one item per line.
 
 ```rust
 let t = read("a.txt")?;
-let v = read_lines("a.txt")?;
+let v = readln("a.txt")?;
 ```
 
 **`write`** replaces everything in the file, and creates it if missing. **`append`** keeps the old content and adds to the end.

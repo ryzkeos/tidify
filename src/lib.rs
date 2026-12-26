@@ -203,7 +203,7 @@ pub mod import {
     pub use crate::{
         append, arg, args, chr, cmd, copy_dir, cp, cwd, env_get, errln, error, exists, exit,
         file_ext, file_name, file_stem, flt, input, int, is_dir, is_file, join, join_path, ls,
-        mkdir, move_dir, mv, open_input, parent_dir, parse, read, read_lines, rechr, reflt, reint,
+        mkdir, move_dir, mv, open_input, parent_dir, parse, read, readln, rechr, reflt, reint,
         res, rescan, restr, rm, run, scan, scanln, scanlns, scanmap, scanrow, scantxt, split, str,
         throw, val, val_from_str, write,
     };
@@ -1001,13 +1001,13 @@ pub fn read<P: AsRef<path>>(p: P) -> res<string> {
 /// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
-///     for l in read_lines("notes.txt")? {
+///     for l in readln("notes.txt")? {
 ///         outln!("{}", l);
 ///     }
 ///     ok(())
 /// }
 /// ```
-pub fn read_lines<P: AsRef<path>>(p: P) -> res<vec<string>> {
+pub fn readln<P: AsRef<path>>(p: P) -> res<vec<string>> {
     ok(read(p)?.lines().map(string::from).collect())
 }
 
