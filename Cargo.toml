@@ -1,8 +1,8 @@
 [package]
 name = "tidify"
-version = "0.2.2"
+version = "0.3.3"
 edition = "2021"
-rust-version = "1.63"
+rust-version = "1.70"
 description = "tiny, forgiving input reading for rust: tokens, lines and typed values from stdin or any reader"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ryzkeos/tidify"

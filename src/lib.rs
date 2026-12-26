@@ -1,115 +1,141 @@
 //! tidify: tiny, forgiving input reading for rust programs.
 //!
-//! read numbers, words and lines from stdin (or any [`BufRead`]) with one call each.
-//! every function returns [`res<T>`](res), and every error is a plain message.
-//!
-//! the recommended import is the prelude, which also brings lowercase aliases
-//! for common std types (`vec`, `string`, `option`, `ok`, `err`, ...):
-//!
 //! ```
-//! use tidify::prelude::*;
+//! use tidify::import::*;
 //!
 //! fn main() -> res<()> {
 //!     // `input` reads from any `BufRead`. the global functions use stdin.
-//!     let mut inp = input::new("3\n10 20 30\nhello world\n".as_bytes());
-//!     let n: usize = inp.tok()?;
-//!     let nums: vec<i64> = inp.toks(n)?;
-//!     let text = inp.line()?;
+//!     let mut inp = input::new("3 ignored\n10 20 30\n".as_bytes());
+//!     let n: i64 = inp.int()?;
+//!     let nums: vec<i64> = parse(&inp.scanln()?)?;
+//!     assert_eq!(n, 3);
 //!     assert_eq!(nums, [10, 20, 30]);
-//!     assert_eq!(text, "hello world");
 //!     ok(())
 //! }
 //! ```
 //!
 //! # reading rules
 //!
-//! - tokens are separated by any whitespace, across lines.
-//! - [`line()`] returns the rest of the current line if some of it was already read
-//!   as tokens, otherwise the next full line. line endings are removed.
-//! - a token that fails to parse is still consumed. use [`peek()`] to look first.
-//! - global functions share one buffer and lock stdin only during each call,
-//!   so mixing them with `std::io::stdin()` does not deadlock.
+//! - [`scan()`], [`int()`], [`flt()`], [`str()`] and [`chr()`] take the first
+//!   value on a line. the rest of that line is thrown away. blank lines are skipped.
+//! - [`rescan()`], [`reint()`], [`reflt()`], [`restr()`] and [`rechr()`] print a
+//!   prompt and ask again until the value is valid. a blank line asks again.
+//! - [`scanln()`] reads one full line, [`scanlns()`] all lines and [`scantxt()`]
+//!   all input as one string.
 //!
-//! # output
+//! # printing
 //!
-//! rust sets sigpipe to ignore, so std `println!` panics when the reader of a
-//! pipe goes away (`./prog | head -1`). [`say!`], [`put!`], [`esay!`] and
-//! [`eput!`] print like `println!` and `print!` (stdout, stderr) but return
-//! [`res<()>`](res), so `?` works. [`out()`] and [`outln()`] do the same for one
-//! value. what a closed pipe does is set once with [`on_pipe()`]:
-//! [`pipe::quiet`] (default) ends the program with status 0, [`pipe::error`]
-//! returns an error. the macro names are placeholders.
+//! [`out!`], [`outln!`] and [`errln!`] work like `print!`, `println!` and
+//! `eprintln!`, but a closed pipe (`./prog | head -1`) ends the program quietly
+//! instead of panicking.
 //!
-//! # more
+//! # fast output
 //!
-//! - errors: [`context`] adds a message to any error (`.ctx("reading config")?`),
-//!   [`ensure!`] checks a condition, [`die!`] prints and exits, [`run()`] wraps `main`.
-//! - files and paths: [`read_file()`], [`write_file()`], [`read_lines()`],
-//!   [`open_input()`], [`list_dir()`], [`file_ext()`] and friends. errors name the path.
-//! - process and env: [`args()`], [`arg()`], [`env_or()`], [`env_val()`], [`cwd()`],
-//!   [`cmd()`], [`exit()`].
-//! - short forms: [`int()`], [`float()`], [`word()`], [`s!`], [`join()`].
+//! inside [`run()`], when stdout is a pipe or a file, `out!` and `outln!` are
+//! collected and written in large blocks. the text is written before input is
+//! read, before `errln!`, on [`exit()`] and when `run` ends. on a terminal, and
+//! outside `run`, every print is written at once.
 //!
-//! # errors
-//!
-//! [`error`] holds a message. it does not implement `std::error::Error`,
-//! because that would conflict with the blanket `From<E: std::error::Error>`
-//! that makes `?` work on std errors. it converts into
-//! `Box<dyn std::error::Error>` and works as the error of `fn main`.
+//! inside `run`, do not mix them with std `print!`, and end the program with
+//! [`exit()`], not `std::process::exit`, or text can be lost or out of order.
 
 #![allow(non_camel_case_types)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 use std::fmt;
-use std::io::{self, BufRead, Write};
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::prelude::*;
+use crate::import::{err, none, ok, option, path, pathbuf, result, some, string, vec};
 
 /// returns early with an [`error`] built from a format string.
 ///
 /// ```
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn check(n: i32) -> res<i32> {
 ///     if n < 0 {
-///         fail!("negative: {}", n);
+///         throw!("negative: {}", n);
 ///     }
 ///     ok(n)
 /// }
-/// assert_eq!(check(3).unwrap(), 3);
 /// assert!(check(-1).is_err());
 /// ```
 #[macro_export]
-macro_rules! fail {
+macro_rules! throw {
     ($($a:tt)*) => {
-        return $crate::prelude::err($crate::error(::std::format!($($a)*)))
+        return $crate::import::err($crate::error(::std::format!($($a)*)))
     };
 }
 
-/// reads several tokens of different types from the global input.
+/// reads an environment variable as a `res<string>`.
 ///
-/// with one type it returns the value itself, with more it returns a tuple.
+/// with a fallback, a missing variable gives the fallback. without one, it is
+/// an error. a value that is not valid unicode is always an error.
 ///
-/// ```no_run
-/// use tidify::prelude::*;
+/// ```
+/// use tidify::import::*;
 ///
-/// fn main() -> res<()> {
-///     let n = scan!(usize)?;
-///     let (a, b) = scan!(i32, f64)?;
-///     println!("{} {} {}", n, a, b);
-///     ok(())
-/// }
+/// let host = env_get!("TIDIFY_DOC_HOST", "localhost").unwrap();
+/// assert_eq!(host, "localhost");
+/// assert!(env_get!("TIDIFY_DOC_HOST").is_err());
 /// ```
 #[macro_export]
-macro_rules! scan {
-    ($t:ty $(,)?) => {
-        $crate::tok::<$t>()
+macro_rules! env_get {
+    ($name:expr $(,)?) => {
+        $crate::__env($name, ::std::option::Option::None)
     };
-    ($($t:ty),+ $(,)?) => {
-        (|| -> $crate::res<_> { $crate::prelude::ok(($($crate::tok::<$t>()?,)+)) })()
+    ($name:expr, $fallback:expr $(,)?) => {
+        $crate::__env($name, ::std::option::Option::Some($fallback))
+    };
+}
+
+/// prints to stdout without a newline. a closed pipe ends the program quietly.
+///
+/// ```
+/// use tidify::import::*;
+///
+/// out!("{}", 1);
+/// ```
+#[macro_export]
+macro_rules! out {
+    ($($a:tt)*) => {
+        $crate::__print(::std::format_args!($($a)*), false)
+    };
+}
+
+/// prints to stdout with a newline. a closed pipe ends the program quietly.
+///
+/// ```
+/// use tidify::import::*;
+///
+/// outln!("{}", 1);
+/// ```
+#[macro_export]
+macro_rules! outln {
+    () => {
+        $crate::__print(::std::format_args!(""), true)
+    };
+    ($($a:tt)*) => {
+        $crate::__print(::std::format_args!($($a)*), true)
+    };
+}
+
+/// prints to stderr with a newline. a closed pipe ends the program quietly.
+///
+/// ```
+/// use tidify::import::*;
+///
+/// errln!("{}", 1);
+/// ```
+#[macro_export]
+macro_rules! errln {
+    () => {
+        $crate::__eprint(::std::format_args!(""))
+    };
+    ($($a:tt)*) => {
+        $crate::__eprint(::std::format_args!($($a)*))
     };
 }
 
@@ -119,7 +145,7 @@ macro_rules! scan {
 /// implement `Display`.
 ///
 /// ```
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// struct id(u32);
 ///
@@ -153,138 +179,10 @@ macro_rules! val_from_str {
     )*};
 }
 
-/// prints to stdout with a newline. returns [`res<()>`](res), so use `?`.
-///
-/// ```
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     say!("{} {}", 1, 2)?;
-///     say!()?;
-///     ok(())
-/// }
-/// ```
-#[macro_export]
-macro_rules! say {
-    () => {
-        $crate::__emit(false, ::std::format_args!(""), true)
-    };
-    ($($a:tt)*) => {
-        $crate::__emit(false, ::std::format_args!($($a)*), true)
-    };
-}
-
-/// prints to stdout without a newline. returns [`res<()>`](res).
-///
-/// ```
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     put!("{}", 1)?;
-///     put!("\n")?;
-///     ok(())
-/// }
-/// ```
-#[macro_export]
-macro_rules! put {
-    ($($a:tt)*) => {
-        $crate::__emit(false, ::std::format_args!($($a)*), false)
-    };
-}
-
-/// prints to stderr with a newline. returns [`res<()>`](res).
-///
-/// ```
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     esay!("{}", "warning")?;
-///     ok(())
-/// }
-/// ```
-#[macro_export]
-macro_rules! esay {
-    () => {
-        $crate::__emit(true, ::std::format_args!(""), true)
-    };
-    ($($a:tt)*) => {
-        $crate::__emit(true, ::std::format_args!($($a)*), true)
-    };
-}
-
-/// prints to stderr without a newline. returns [`res<()>`](res).
-///
-/// ```
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     eput!("{}", "warning\n")?;
-///     ok(())
-/// }
-/// ```
-#[macro_export]
-macro_rules! eput {
-    ($($a:tt)*) => {
-        $crate::__emit(true, ::std::format_args!($($a)*), false)
-    };
-}
-
-/// returns early with an [`error`] when the condition is false.
-///
-/// ```
-/// use tidify::prelude::*;
-///
-/// fn half(n: i32) -> res<i32> {
-///     ensure!(n % 2 == 0, "{} is odd", n);
-///     ok(n / 2)
-/// }
-/// assert_eq!(half(4).unwrap(), 2);
-/// assert!(half(3).is_err());
-/// ```
-#[macro_export]
-macro_rules! ensure {
-    ($c:expr, $($a:tt)*) => {
-        if !($c) {
-            $crate::fail!($($a)*);
-        }
-    };
-}
-
-/// prints `error: message` to stderr and exits with status 1.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// let n: i32 = parse("x").unwrap_or_else(|e| die!("bad number: {}", e));
-/// ```
-#[macro_export]
-macro_rules! die {
-    ($($a:tt)*) => {
-        $crate::__die(::std::format!($($a)*))
-    };
-}
-
-/// shorthand for `format!`.
-///
-/// ```
-/// use tidify::prelude::*;
-///
-/// let name: string = s!("{}-{}", "a", 1);
-/// assert_eq!(name, "a-1");
-/// ```
-#[macro_export]
-macro_rules! s {
-    ($($a:tt)*) => {
-        ::std::format!($($a)*)
-    };
-}
-
-/// everything most programs need, in one import: `use tidify::prelude::*;`.
+/// everything most programs need, in one import: `use tidify::import::*;`.
 ///
 /// it holds lowercase aliases for common std types and the whole public api.
-/// the aliases live here and not at the crate root, so a plain
-/// `use tidify::*;` cannot clash with names in your own code.
-pub mod prelude {
+pub mod import {
     pub use std::boxed::Box as boxed;
     pub use std::cell::{Cell as cell, RefCell as refcell};
     pub use std::collections::{
@@ -301,14 +199,15 @@ pub mod prelude {
     pub use std::sync::{Arc as arc, Mutex as mutex};
     pub use std::vec::Vec as vec;
 
+    pub use crate::context as _;
     pub use crate::{
-        all, append_file, arg, args, ask, cmd, context, copy_file, cwd, die, ensure, env_get,
-        env_need, env_or, env_val, eput, error, esay, exists, exit, fail, file_ext, file_name,
-        file_stem, float, input, int, is_dir, is_file, join, join_path, line, lines, lines_n,
-        list_dir, make_dir, more, on_pipe, open_input, out, outln, pair, parent_dir, parse, peek,
-        pipe, prompt, put, read_file, read_lines, remove, res, retry, retry_with, run, s, say,
-        scan, split, text, tok, toks, val, val_from_str, word, write_file,
+        append_file, arg, args, chr, cmd, copy_dir, copy_file, cwd, env_get, errln, error, exists,
+        exit, file_ext, file_name, file_stem, flt, input, int, is_dir, is_file, join, join_path,
+        list_dir, make_dir, move_dir, move_file, open_input, parent_dir, parse, read_file,
+        read_lines, rechr, reflt, reint, remove, res, rescan, restr, run, scan, scanln, scanlns,
+        scanmap, scanrow, scantxt, split, str, throw, val, val_from_str, write_file,
     };
+    pub use crate::{out, outln};
 }
 
 /// the error type of this crate. it holds a message.
@@ -431,10 +330,15 @@ impl val for pathbuf {
 /// accepts `y`, `yes`, `true`, `1` and `n`, `no`, `false`, `0`, in any case.
 impl val for bool {
     fn from_text(s: &str) -> res<bool> {
-        match s.trim().to_lowercase().as_str() {
-            "y" | "yes" | "true" | "1" => ok(true),
-            "n" | "no" | "false" | "0" => ok(false),
-            x => err(error(format!("expected yes or no, got '{}'", __show(x)))),
+        let t = s.trim();
+        let is = |w: &&str| t.eq_ignore_ascii_case(w);
+        if ["y", "yes", "true", "1"].iter().any(is) {
+            ok(true)
+        } else if ["n", "no", "false", "0"].iter().any(is) {
+            ok(false)
+        } else {
+            let x = t.to_lowercase();
+            err(error(format!("expected yes or no, got '{}'", __show(&x))))
         }
     }
 }
@@ -452,7 +356,7 @@ impl<T: val> val for vec<T> {
 /// parses a whole string into one value.
 ///
 /// ```
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// assert_eq!(parse::<i32>(" 42 ").unwrap(), 42);
 /// assert!(parse::<i32>("4 2").is_err());
@@ -465,14 +369,14 @@ pub fn parse<T: val>(s: &str) -> res<T> {
 /// numeric types, so `"1, 2 ,3"` works. an empty separator is an error.
 ///
 /// ```
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// assert_eq!(split::<i32>("1,2,3", ",").unwrap(), [1, 2, 3]);
 /// assert!(split::<i32>("1,2,", ",").is_err());
 /// ```
 pub fn split<T: val>(s: &str, d: &str) -> res<vec<T>> {
     if d.is_empty() {
-        fail!("empty separator");
+        throw!("empty separator");
     }
     s.split(d)
         .enumerate()
@@ -480,677 +384,485 @@ pub fn split<T: val>(s: &str, d: &str) -> res<vec<T>> {
         .collect()
 }
 
-/// splits a string at the first separator and parses both sides.
-///
-/// ```
-/// use tidify::prelude::*;
-///
-/// let (k, v): (string, i32) = pair("key=42", "=").unwrap();
-/// assert_eq!((k.as_str(), v), ("key", 42));
-/// ```
-pub fn pair<A: val, B: val>(s: &str, d: &str) -> res<(A, B)> {
-    if d.is_empty() {
-        fail!("empty separator");
+/// reads one line without its ending. `none` at the end of input.
+fn read_raw<R: BufRead + ?Sized>(r: &mut R) -> res<option<string>> {
+    let mut l = string::new();
+    if r.read_line(&mut l)? == 0 {
+        return ok(none);
     }
-    let (a, b) = match s.split_once(d) {
-        some(x) => x,
-        none => fail!("missing '{}' in '{}'", d, __show(s.trim())),
-    };
-    ok((A::from_text(a)?, B::from_text(b)?))
+    while l.ends_with('\n') || l.ends_with('\r') {
+        l.pop();
+    }
+    ok(some(l))
 }
 
-/// the unread part of the input: at most one line, plus a read position.
-///
-/// `live` is true while `buf` holds a line that is not fully used up.
-/// `pos == 0` on a live line means nothing was read from it yet, so `line`
-/// can return it untouched, spaces included.
-struct Pending {
-    buf: string,
-    pos: usize,
-    live: bool,
+/// reads one line. the end of input is an error.
+fn need_line<R: BufRead + ?Sized>(r: &mut R) -> res<string> {
+    match read_raw(r)? {
+        some(l) => ok(l),
+        none => throw!("end of input"),
+    }
 }
 
-impl Pending {
-    const fn new() -> Pending {
-        Pending {
-            buf: string::new(),
-            pos: 0,
-            live: false,
+/// parses the first value of the next line that is not blank.
+fn first<T: val, R: BufRead + ?Sized>(r: &mut R) -> res<T> {
+    loop {
+        if let some(x) = need_line(r)?.split_whitespace().next() {
+            return T::from_text(x);
         }
     }
+}
 
-    /// loads the next line. returns false at the end of input.
-    fn fill<R: BufRead>(&mut self, r: &mut R) -> res<bool> {
-        self.buf.clear();
-        self.pos = 0;
-        self.live = false;
-        if r.read_line(&mut self.buf)? == 0 {
-            return ok(false);
-        }
-        while self.buf.ends_with('\n') || self.buf.ends_with('\r') {
-            self.buf.pop();
-        }
-        self.live = true;
-        ok(true)
-    }
+/// reads `n` lines of `key value` into a map.
+fn map<K: val, V: val, M: FromIterator<(K, V)>, R: BufRead + ?Sized>(
+    r: &mut R,
+    n: usize,
+) -> res<M> {
+    let mut pairs = vec::with_capacity(n.min(4096));
+    each_pair(r, n, |k, v| {
+        pairs.push((K::from_text(k)?, V::from_text(v)?));
+        ok(())
+    })?;
+    ok(pairs.into_iter().collect())
+}
 
-    /// finds the next token as a byte range in `buf`, loading lines as needed.
-    /// nothing is consumed.
-    fn next_tok<R: BufRead>(&mut self, r: &mut R) -> res<option<(usize, usize)>> {
-        loop {
-            if self.live {
-                let rest = &self.buf[self.pos..];
-                let start = self.buf.len() - rest.trim_start().len();
-                if start < self.buf.len() {
-                    let t = &self.buf[start..];
-                    let len = t.find(char::is_whitespace).unwrap_or(t.len());
-                    return ok(some((start, start + len)));
-                }
-            }
-            if !self.fill(r)? {
-                return ok(none);
-            }
-        }
-    }
+/// parses every value of one line into a list type.
+fn row<T: val, C: FromIterator<T>, R: BufRead + ?Sized>(r: &mut R) -> res<C> {
+    need_line(r)?
+        .split_whitespace()
+        .enumerate()
+        .map(|(i, x)| item::<T>(i, x))
+        .collect()
+}
 
-    fn tok<T: val, R: BufRead>(&mut self, r: &mut R) -> res<T> {
-        match self.next_tok(r)? {
-            some((a, b)) => {
-                let v = T::from_text(&self.buf[a..b]);
-                self.pos = b;
-                v
-            }
-            none => fail!("end of input"),
+/// calls `f` with the first two values of each of the next `n` lines that are
+/// not blank.
+fn each_pair<R: BufRead + ?Sized>(
+    r: &mut R,
+    n: usize,
+    mut f: impl FnMut(&str, &str) -> res<()>,
+) -> res<()> {
+    let mut done = 0;
+    while done < n {
+        let l = need_line(r)?;
+        let mut words = l.split_whitespace();
+        match (words.next(), words.next()) {
+            (some(k), some(v)) => f(k, v)?,
+            (some(k), none) => throw!("missing value for '{}'", __show(k)),
+            _ => continue,
         }
+        done += 1;
     }
+    ok(())
+}
 
-    fn peek<T: val, R: BufRead>(&mut self, r: &mut R) -> res<T> {
-        match self.next_tok(r)? {
-            some((a, b)) => T::from_text(&self.buf[a..b]),
-            none => fail!("end of input"),
+/// prompts until the first value of a line parses.
+fn again<T: val, R: BufRead + ?Sized>(r: &mut R, p: &str) -> res<T> {
+    loop {
+        prompt(p);
+        let l = need_line(r)?;
+        let v = match l.split_whitespace().next() {
+            some(x) => T::from_text(x),
+            none => err(error("a value is needed".into())),
+        };
+        match v {
+            ok(v) => return ok(v),
+            err(e) => __eprint(format_args!("{}", e)),
         }
     }
+}
 
-    fn toks<T: val, R: BufRead>(&mut self, n: usize, r: &mut R) -> res<vec<T>> {
-        let mut v = vec::with_capacity(n.min(4096));
-        for _ in 0..n {
-            v.push(self.tok::<T, R>(r)?);
-        }
-        ok(v)
+fn rest<R: BufRead + ?Sized>(r: &mut R) -> res<vec<string>> {
+    let mut v = vec::new();
+    while let some(l) = read_raw(r)? {
+        v.push(l);
     }
-
-    fn all<T: val, R: BufRead>(&mut self, r: &mut R) -> res<vec<T>> {
-        let mut v = vec::new();
-        while let some((a, b)) = self.next_tok(r)? {
-            let x = item::<T>(v.len(), &self.buf[a..b]);
-            self.pos = b;
-            v.push(x?);
-        }
-        ok(v)
-    }
-
-    fn more<R: BufRead>(&mut self, r: &mut R) -> res<bool> {
-        ok(self.next_tok(r)?.is_some())
-    }
-
-    fn line<R: BufRead>(&mut self, r: &mut R) -> res<string> {
-        if self.live {
-            if self.pos == 0 {
-                // untouched line: return it as is
-                self.live = false;
-                return ok(std::mem::take(&mut self.buf));
-            }
-            let s = self.buf[self.pos..].trim_start().to_string();
-            if !s.is_empty() {
-                self.live = false;
-                self.pos = 0;
-                self.buf.clear();
-                return ok(s);
-            }
-        }
-        if !self.fill(r)? {
-            fail!("end of input");
-        }
-        self.live = false;
-        ok(std::mem::take(&mut self.buf))
-    }
-
-    fn lines<R: BufRead>(&mut self, r: &mut R) -> res<vec<string>> {
-        let mut v = vec::new();
-        if self.live {
-            if self.pos == 0 {
-                v.push(std::mem::take(&mut self.buf));
-            } else {
-                let s = self.buf[self.pos..].trim_start().to_string();
-                if !s.is_empty() {
-                    v.push(s);
-                }
-            }
-        }
-        self.live = false;
-        self.pos = 0;
-        self.buf.clear();
-        while self.fill(r)? {
-            v.push(std::mem::take(&mut self.buf));
-            self.live = false;
-        }
-        ok(v)
-    }
-
-    fn lines_n<R: BufRead>(&mut self, n: usize, r: &mut R) -> res<vec<string>> {
-        let mut v = vec::with_capacity(n.min(4096));
-        for _ in 0..n {
-            v.push(self.line(r)?);
-        }
-        ok(v)
-    }
-
-    fn text<R: BufRead>(&mut self, r: &mut R) -> res<string> {
-        ok(self.lines(r)?.join("\n"))
-    }
+    ok(v)
 }
 
 /// reads from any [`BufRead`]: a file, a `Cursor`, a byte slice or stdin.
 ///
-/// it has the same methods as the global functions, so code written against
-/// stdin can be tested with in-memory text.
+/// it has the same reading methods as the global functions, so code can be
+/// tested with in-memory text.
 ///
 /// ```
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
-/// let mut inp = input::new("name: ada lovelace\n1 2 3\n".as_bytes());
-/// let label: string = inp.tok().unwrap();
-/// let name = inp.line().unwrap();
-/// let nums: vec<i32> = inp.all().unwrap();
-/// assert_eq!((label.as_str(), name.as_str()), ("name:", "ada lovelace"));
-/// assert_eq!(nums, [1, 2, 3]);
+/// let mut inp = input::new("ada lovelace\n36 years\n".as_bytes());
+/// assert_eq!(inp.str().unwrap(), "ada");
+/// assert_eq!(inp.int().unwrap(), 36);
 /// ```
 pub struct input<R> {
     r: R,
-    st: Pending,
 }
 
 impl<R: BufRead> input<R> {
     /// wraps a reader.
     pub fn new(r: R) -> input<R> {
-        input {
-            r,
-            st: Pending::new(),
-        }
+        input { r }
     }
 
-    /// reads the next whitespace separated token and parses it.
-    /// a token that fails to parse is still consumed.
-    pub fn tok<T: val>(&mut self) -> res<T> {
-        self.st.tok(&mut self.r)
+    /// reads the first value of a line, as the type you ask for.
+    pub fn scan<T: val>(&mut self) -> res<T> {
+        first(&mut self.r)
     }
 
-    /// reads the next token as `i64`.
+    /// reads the first value of a line, as a whole number.
     pub fn int(&mut self) -> res<i64> {
-        self.tok()
+        first(&mut self.r)
     }
 
-    /// reads the next token as `f64`.
-    pub fn float(&mut self) -> res<f64> {
-        self.tok()
+    /// reads the first value of a line, as a decimal.
+    pub fn flt(&mut self) -> res<f64> {
+        first(&mut self.r)
     }
 
-    /// reads the next token as a `string`.
-    pub fn word(&mut self) -> res<string> {
-        self.tok()
+    /// reads the first word of a line.
+    pub fn str(&mut self) -> res<string> {
+        first(&mut self.r)
     }
 
-    /// parses the next token without consuming it.
-    pub fn peek<T: val>(&mut self) -> res<T> {
-        self.st.peek(&mut self.r)
+    /// reads the first value of a line, as one character.
+    pub fn chr(&mut self) -> res<char> {
+        first(&mut self.r)
     }
 
-    /// reads `n` tokens.
-    pub fn toks<T: val>(&mut self, n: usize) -> res<vec<T>> {
-        self.st.toks(n, &mut self.r)
+    /// reads the like `scan`, with a prompt, asks again.
+    pub fn rescan<T: val>(&mut self, p: &str) -> res<T> {
+        again(&mut self.r, p)
     }
 
-    /// reads every remaining token. errors name the item number.
-    pub fn all<T: val>(&mut self) -> res<vec<T>> {
-        self.st.all(&mut self.r)
+    /// reads the like `int`, with a prompt, asks again.
+    pub fn reint(&mut self, p: &str) -> res<i64> {
+        again(&mut self.r, p)
     }
 
-    /// true if a token is left. blank lines are skipped, nothing is consumed.
-    pub fn more(&mut self) -> res<bool> {
-        self.st.more(&mut self.r)
+    /// reads the like `flt`, with a prompt, asks again.
+    pub fn reflt(&mut self, p: &str) -> res<f64> {
+        again(&mut self.r, p)
     }
 
-    /// reads the rest of the current line if part of it was read as tokens,
-    /// otherwise the next full line. a line is returned as is, spaces included.
-    pub fn line(&mut self) -> res<string> {
-        self.st.line(&mut self.r)
+    /// reads the like `str`, with a prompt, asks again.
+    pub fn restr(&mut self, p: &str) -> res<string> {
+        again(&mut self.r, p)
     }
 
-    /// reads every remaining line.
-    pub fn lines(&mut self) -> res<vec<string>> {
-        self.st.lines(&mut self.r)
+    /// reads the like `chr`, with a prompt, asks again.
+    pub fn rechr(&mut self, p: &str) -> res<char> {
+        again(&mut self.r, p)
     }
 
-    /// reads exactly `n` lines.
-    pub fn lines_n(&mut self, n: usize) -> res<vec<string>> {
-        self.st.lines_n(n, &mut self.r)
+    /// reads the one full line, spaces included.
+    pub fn scanln(&mut self) -> res<string> {
+        need_line(&mut self.r)
     }
 
-    /// reads all remaining input as one string, lines joined with `\n`.
-    pub fn text(&mut self) -> res<string> {
-        self.st.text(&mut self.r)
+    /// reads the all remaining lines.
+    pub fn scanlns(&mut self) -> res<vec<string>> {
+        rest(&mut self.r)
     }
 
-    /// prints a prompt, then reads one line and parses it.
-    pub fn ask<T: val>(&mut self, p: &str) -> res<T> {
-        prompt(p)?;
-        T::from_text(&self.line()?)
+    /// reads the all remaining input as one string, lines joined with `\n`.
+    pub fn scantxt(&mut self) -> res<string> {
+        ok(rest(&mut self.r)?.join("\n"))
     }
 
-    /// like [`ask`](input::ask), but asks again until the line parses.
-    /// parse errors go to stderr. it stops with an error at the end of input.
-    pub fn retry<T: val>(&mut self, p: &str) -> res<T> {
-        self.retry_with(p, |_| ok(()))
+    /// reads `n` lines of `key value` into a map.
+    pub fn scanmap<K: val, V: val, M: FromIterator<(K, V)>>(&mut self, n: usize) -> res<M> {
+        map(&mut self.r, n)
     }
 
-    /// like [`retry`](input::retry), with an extra check on the parsed value.
-    /// the check returns an error with the message to show.
-    pub fn retry_with<T: val, F: FnMut(&T) -> res<()>>(&mut self, p: &str, check: F) -> res<T> {
-        retry_loop(p, || self.line(), check)
+    /// reads every value of one line into a list type.
+    pub fn scanrow<T: val, C: FromIterator<T>>(&mut self) -> res<C> {
+        row(&mut self.r)
     }
 }
 
-fn retry_loop<T: val>(
-    p: &str,
-    mut next_line: impl FnMut() -> res<string>,
-    mut check: impl FnMut(&T) -> res<()>,
-) -> res<T> {
-    loop {
-        prompt(p)?;
-        let l = next_line()?;
-        match T::from_text(&l).and_then(|v| check(&v).map(|_| v)) {
-            ok(v) => return ok(v),
-            err(e) => {
-                let _ = writeln!(io::stderr(), "{}", e);
-            }
+/// reads the first value of a line, as the type you ask for, from stdin.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// let v = scan::<i32>();
+/// ```
+pub fn scan<T: val>() -> res<T> {
+    first(&mut stdin())
+}
+
+/// reads the first value of a line, as a whole number, from stdin.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// let v = int();
+/// ```
+pub fn int() -> res<i64> {
+    first(&mut stdin())
+}
+
+/// reads the first value of a line, as a decimal, from stdin.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// let v = flt();
+/// ```
+pub fn flt() -> res<f64> {
+    first(&mut stdin())
+}
+
+/// reads the first word of a line, from stdin.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// let v = str();
+/// ```
+pub fn str() -> res<string> {
+    first(&mut stdin())
+}
+
+/// reads the first value of a line, as one character, from stdin.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// let v = chr();
+/// ```
+pub fn chr() -> res<char> {
+    first(&mut stdin())
+}
+
+/// reads the like `scan`, with a prompt, asks again, from stdin.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// let v = rescan::<i32>("> ");
+/// ```
+pub fn rescan<T: val>(p: &str) -> res<T> {
+    again(&mut stdin(), p)
+}
+
+/// reads the like `int`, with a prompt, asks again, from stdin.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// let v = reint("> ");
+/// ```
+pub fn reint(p: &str) -> res<i64> {
+    again(&mut stdin(), p)
+}
+
+/// reads the like `flt`, with a prompt, asks again, from stdin.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// let v = reflt("> ");
+/// ```
+pub fn reflt(p: &str) -> res<f64> {
+    again(&mut stdin(), p)
+}
+
+/// reads the like `str`, with a prompt, asks again, from stdin.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// let v = restr("> ");
+/// ```
+pub fn restr(p: &str) -> res<string> {
+    again(&mut stdin(), p)
+}
+
+/// reads the like `chr`, with a prompt, asks again, from stdin.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// let v = rechr("> ");
+/// ```
+pub fn rechr(p: &str) -> res<char> {
+    again(&mut stdin(), p)
+}
+
+/// reads the one full line, spaces included, from stdin.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// let v = scanln();
+/// ```
+pub fn scanln() -> res<string> {
+    need_line(&mut stdin())
+}
+
+/// reads the all remaining lines, from stdin.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// let v = scanlns();
+/// ```
+pub fn scanlns() -> res<vec<string>> {
+    rest(&mut stdin())
+}
+
+/// reads the all remaining input as one string, lines joined with `\n`, from stdin.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// let v = scantxt();
+/// ```
+pub fn scantxt() -> res<string> {
+    ok(scanlns()?.join("\n"))
+}
+
+/// reads `n` lines of `key value` from stdin into a `hashmap` or `btreemap`. only the first two
+/// values of a line are used, blank lines are skipped, and a repeated key keeps
+/// the last value.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// fn main() -> res<()> {
+///     let ages: hashmap<string, u32> = scanmap(2)?;
+///     outln!("{}", ages.len());
+///     ok(())
+/// }
+/// ```
+pub fn scanmap<K: val, V: val, M: FromIterator<(K, V)>>(n: usize) -> res<M> {
+    map(&mut stdin(), n)
+}
+
+/// reads every value of one line into a list type: `vec`, `hashset`,
+/// `btreeset`, `vecdeque` and others. a blank line gives an empty one.
+///
+/// ```
+/// use tidify::import::*;
+///
+/// let mut inp = input::new("3 1 3\n".as_bytes());
+/// let seen: btreeset<i64> = inp.scanrow().unwrap();
+/// assert_eq!(join(seen, " "), "1 3");
+/// ```
+pub fn scanrow<T: val, C: FromIterator<T>>() -> res<C> {
+    row(&mut stdin())
+}
+
+fn pipe_check(r: io::Result<()>, what: &str) {
+    if let err(e) = r {
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
         }
+        panic!("failed printing to {}: {}", what, e);
     }
 }
 
-static STATE: Mutex<Pending> = Mutex::new(Pending::new());
-
-/// runs `f` on the shared buffer with stdin locked for this call only.
-fn with<T>(f: impl FnOnce(&mut Pending, &mut io::StdinLock<'static>) -> res<T>) -> res<T> {
-    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut r = io::stdin().lock();
-    f(&mut g, &mut r)
-}
-
-/// reads the next token from stdin and parses it.
-/// a token that fails to parse is still consumed.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let n: usize = tok()?;
-///     println!("{}", n);
-///     ok(())
-/// }
-/// ```
-pub fn tok<T: val>() -> res<T> {
-    with(|s, r| s.tok(r))
-}
-
-/// parses the next token from stdin without consuming it.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     if peek::<i32>().is_ok() {
-///         let n: i32 = tok()?;
-///         println!("{}", n);
-///     }
-///     ok(())
-/// }
-/// ```
-pub fn peek<T: val>() -> res<T> {
-    with(|s, r| s.peek(r))
-}
-
-/// reads `n` tokens from stdin.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let n: usize = tok()?;
-///     let v: vec<i64> = toks(n)?;
-///     println!("{}", v.iter().sum::<i64>());
-///     ok(())
-/// }
-/// ```
-pub fn toks<T: val>(n: usize) -> res<vec<T>> {
-    with(|s, r| s.toks(n, r))
-}
-
-/// reads every remaining token from stdin.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let v: vec<i64> = all()?;
-///     println!("{}", v.len());
-///     ok(())
-/// }
-/// ```
-pub fn all<T: val>() -> res<vec<T>> {
-    with(|s, r| s.all(r))
-}
-
-/// true if a token is left on stdin. blank lines are skipped, nothing is consumed.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     while more()? {
-///         let n: i32 = tok()?;
-///         println!("{}", n);
-///     }
-///     ok(())
-/// }
-/// ```
-pub fn more() -> res<bool> {
-    with(|s, r| s.more(r))
-}
-
-/// reads the rest of the current line if part of it was read as tokens,
-/// otherwise the next full line. a line is returned as is, spaces included.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let text = line()?;
-///     println!("{}", text);
-///     ok(())
-/// }
-/// ```
-pub fn line() -> res<string> {
-    with(|s, r| s.line(r))
-}
-
-/// reads every remaining line from stdin.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     for l in lines()? {
-///         println!("{}", l);
-///     }
-///     ok(())
-/// }
-/// ```
-pub fn lines() -> res<vec<string>> {
-    with(|s, r| s.lines(r))
-}
-
-/// reads exactly `n` lines from stdin.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let n: usize = tok()?;
-///     let rows = lines_n(n)?;
-///     println!("{}", rows.len());
-///     ok(())
-/// }
-/// ```
-pub fn lines_n(n: usize) -> res<vec<string>> {
-    with(|s, r| s.lines_n(n, r))
-}
-
-/// reads all remaining stdin as one string, lines joined with `\n`.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let all_text = text()?;
-///     println!("{}", all_text.len());
-///     ok(())
-/// }
-/// ```
-pub fn text() -> res<string> {
-    with(|s, r| s.text(r))
-}
-
-/// what `out` and `outln` do when the reader of a pipe has gone away.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum pipe {
-    /// end the program with status 0 and print nothing. this is the default.
-    quiet,
-    /// return an [`error`] with the message `broken pipe`.
-    error,
-}
-
-static PIPE: AtomicU8 = AtomicU8::new(0);
-
-/// sets what a closed pipe does for the print macros, [`out()`], [`outln()`] and
-/// [`prompt()`]. the setting is global.
-///
-/// ```
-/// use tidify::prelude::*;
-///
-/// on_pipe(pipe::error);
-/// on_pipe(pipe::quiet);
-/// ```
-pub fn on_pipe(mode: pipe) {
-    PIPE.store(
-        match mode {
-            pipe::quiet => 0,
-            pipe::error => 1,
-        },
-        Ordering::Relaxed,
-    );
-}
-
-fn is_closed(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::BrokenPipe
-}
-
-fn write_all_to(w: &mut dyn Write, a: fmt::Arguments<'_>, nl: bool, flush: bool) -> io::Result<()> {
+fn write_to<W: Write>(mut w: W, a: fmt::Arguments<'_>, nl: bool) -> io::Result<()> {
     w.write_fmt(a)?;
     if nl {
         w.write_all(b"\n")?;
     }
-    if flush {
-        w.flush()?;
-    }
     ok(())
 }
 
-fn finish(r: io::Result<()>) -> res<()> {
-    match r {
-        ok(()) => ok(()),
-        err(e) if is_closed(&e) => {
-            if PIPE.load(Ordering::Relaxed) == 0 {
-                std::process::exit(0);
-            }
-            fail!("broken pipe")
+/// true while `run` is collecting output.
+static COLLECT: AtomicBool = AtomicBool::new(false);
+/// output not written yet.
+static PENDING: std::sync::Mutex<vec<u8>> = std::sync::Mutex::new(vec::new());
+/// collected output is written when it reaches this size.
+const BLOCK: usize = 64 * 1024;
+
+fn pending() -> std::sync::MutexGuard<'static, vec<u8>> {
+    PENDING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn drain(buf: &mut vec<u8>) -> io::Result<()> {
+    if buf.is_empty() {
+        return ok(());
+    }
+    let mut o = io::stdout().lock();
+    let r = o.write_all(buf).and_then(|_| o.flush());
+    buf.clear();
+    r
+}
+
+fn flush_out() {
+    let r = drain(&mut pending());
+    pipe_check(r, "stdout");
+}
+
+/// backs `out!` and `outln!`, not public api.
+#[doc(hidden)]
+pub fn __print(a: fmt::Arguments<'_>, nl: bool) {
+    if !COLLECT.load(Ordering::Relaxed) {
+        pipe_check(write_to(io::stdout().lock(), a, nl), "stdout");
+        return;
+    }
+    // formatted before locking, so a `Display` that prints cannot deadlock
+    let text = a.to_string();
+    let mut buf = pending();
+    buf.extend_from_slice(text.as_bytes());
+    if nl {
+        buf.push(b'\n');
+    }
+    if buf.len() >= BLOCK {
+        let r = drain(&mut buf);
+        pipe_check(r, "stdout");
+    }
+}
+
+/// backs `errln!`, not public api.
+#[doc(hidden)]
+pub fn __eprint(a: fmt::Arguments<'_>) {
+    flush_out();
+    pipe_check(write_to(io::stderr().lock(), a, true), "stderr");
+}
+
+fn prompt(p: &str) {
+    flush_out();
+    let mut o = io::stdout().lock();
+    pipe_check(o.write_all(p.as_bytes()).and_then(|_| o.flush()), "stdout");
+}
+
+/// stdin, with pending output written first.
+fn stdin() -> io::StdinLock<'static> {
+    flush_out();
+    io::stdin().lock()
+}
+
+/// turns collecting on until dropped, then writes what is left. dropping also
+/// happens on a panic.
+struct Collect {
+    before: bool,
+}
+
+impl Collect {
+    fn start() -> Collect {
+        let on = !io::stdout().is_terminal();
+        Collect {
+            before: COLLECT.swap(on, Ordering::Relaxed),
         }
-        err(e) => err(e.into()),
     }
 }
 
-/// backs the print macros, not public api.
-#[doc(hidden)]
-pub fn __emit(to_err: bool, a: fmt::Arguments<'_>, nl: bool) -> res<()> {
-    if to_err {
-        finish(write_all_to(&mut io::stderr().lock(), a, nl, false))
-    } else {
-        finish(write_all_to(&mut io::stdout().lock(), a, nl, false))
+impl Drop for Collect {
+    fn drop(&mut self) {
+        if !self.before {
+            COLLECT.store(false, Ordering::Relaxed);
+            // errors are ignored so a panic message is never hidden
+            let _ = drain(&mut pending());
+        }
     }
-}
-
-/// backs [`die!`], not public api.
-#[doc(hidden)]
-pub fn __die(m: string) -> ! {
-    let _ = writeln!(io::stderr(), "error: {}", m);
-    std::process::exit(1)
-}
-
-/// prints a value to stdout without a newline. see [`on_pipe()`] for a closed pipe.
-///
-/// ```
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     out("total: ")?;
-///     outln(42)?;
-///     ok(())
-/// }
-/// ```
-pub fn out<T: fmt::Display>(x: T) -> res<()> {
-    __emit(false, format_args!("{}", x), false)
-}
-
-/// prints a value to stdout with a newline. see [`on_pipe()`] for a closed pipe.
-///
-/// ```
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     for i in 0..3 {
-///         outln(i)?;
-///     }
-///     ok(())
-/// }
-/// ```
-pub fn outln<T: fmt::Display>(x: T) -> res<()> {
-    __emit(false, format_args!("{}", x), true)
-}
-
-/// writes a prompt to stdout and flushes it.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// prompt("name: ").unwrap();
-/// ```
-pub fn prompt(p: &str) -> res<()> {
-    finish(write_all_to(
-        &mut io::stdout().lock(),
-        format_args!("{}", p),
-        false,
-        true,
-    ))
-}
-
-/// prints a prompt, then reads one line from stdin and parses it.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let age: u32 = ask("age: ")?;
-///     println!("{}", age);
-///     ok(())
-/// }
-/// ```
-pub fn ask<T: val>(p: &str) -> res<T> {
-    prompt(p)?;
-    T::from_text(&line()?)
-}
-
-/// like [`ask`], but asks again until the line parses.
-/// parse errors go to stderr. it stops with an error at the end of input.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let age: u32 = retry("age: ")?;
-///     println!("{}", age);
-///     ok(())
-/// }
-/// ```
-pub fn retry<T: val>(p: &str) -> res<T> {
-    retry_with(p, |_| ok(()))
-}
-
-/// like [`retry`], with an extra check on the parsed value.
-/// the check returns an error with the message to show.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let age: i32 = retry_with("age: ", |n| {
-///         if *n < 0 {
-///             fail!("age cannot be negative");
-///         }
-///         ok(())
-///     })?;
-///     println!("{}", age);
-///     ok(())
-/// }
-/// ```
-pub fn retry_with<T: val, F: FnMut(&T) -> res<()>>(p: &str, check: F) -> res<T> {
-    retry_loop(p, line, check)
-}
-
-/// reads the next token from stdin as `i64`.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let n = int()?;
-///     say!("{}", n * 2)
-/// }
-/// ```
-pub fn int() -> res<i64> {
-    tok()
-}
-
-/// reads the next token from stdin as `f64`.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let x = float()?;
-///     say!("{}", x / 2.0)
-/// }
-/// ```
-pub fn float() -> res<f64> {
-    tok()
-}
-
-/// reads the next token from stdin as a `string`.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let name = word()?;
-///     say!("hi {}", name)
-/// }
-/// ```
-pub fn word() -> res<string> {
-    tok()
 }
 
 /// joins items with a separator, for printing lists.
 ///
 /// ```
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// assert_eq!(join(&[1, 2, 3], " "), "1 2 3");
 /// assert_eq!(join(vec!["a", "b"], ", "), "a, b");
@@ -1164,7 +876,9 @@ where
         if i > 0 {
             r.push_str(sep);
         }
-        r.push_str(&x.to_string());
+        // writes in place, so no temporary string per item
+        fmt::Write::write_fmt(&mut r, format_args!("{}", x))
+            .expect("a Display implementation returned an error");
     }
     r
 }
@@ -1174,7 +888,7 @@ where
 /// an error with just the message.
 ///
 /// ```
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn load() -> res<i32> {
 ///     let n: i32 = "x".parse::<i32>().ctx("reading count")?;
@@ -1215,21 +929,29 @@ impl<T> context<T> for option<T> {
 }
 
 /// runs a function and reports its error as `error: message` with status 1.
-/// use it as the body of `main` for a cleaner message than `Error: ...`.
+///
+/// it also makes printing fast: see "fast output" in the crate docs.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() {
 ///     run(|| {
-///         let n: i32 = tok()?;
-///         say!("{}", n)
+///         for i in 0..1_000_000 {
+///             outln!("{}", i);
+///         }
+///         ok(())
 ///     })
 /// }
 /// ```
 pub fn run<F: FnOnce() -> res<()>>(f: F) {
-    if let err(e) = f() {
-        __die(e.0);
+    let collect = Collect::start();
+    let r = f();
+    flush_out();
+    drop(collect);
+    if let err(e) = r {
+        let _ = writeln!(io::stderr(), "error: {}", e);
+        std::process::exit(1);
     }
 }
 
@@ -1240,11 +962,12 @@ fn io_fail<T>(what: &str, p: &path, e: io::Error) -> res<T> {
 /// reads a whole file as text. errors name the path.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
 ///     let t = read_file("notes.txt")?;
-///     say!("{}", t.len())
+///     outln!("{}", t.len());
+///     ok(())
 /// }
 /// ```
 pub fn read_file<P: AsRef<path>>(p: P) -> res<string> {
@@ -1255,11 +978,11 @@ pub fn read_file<P: AsRef<path>>(p: P) -> res<string> {
 /// reads a file as lines, line endings removed.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
 ///     for l in read_lines("notes.txt")? {
-///         say!("{}", l)?;
+///         outln!("{}", l);
 ///     }
 ///     ok(())
 /// }
@@ -1271,13 +994,14 @@ pub fn read_lines<P: AsRef<path>>(p: P) -> res<vec<string>> {
 /// opens a file as an [`input`], to read tokens and lines from it.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
 ///     let mut inp = open_input("data.txt")?;
-///     let n: usize = inp.tok()?;
-///     let v: vec<i32> = inp.toks(n)?;
-///     say!("{}", v.len())
+///     let n = inp.int()?;
+///     let v: vec<i32> = parse(&inp.scanln()?)?;
+///     outln!("{} {}", n, v.len());
+///     ok(())
 /// }
 /// ```
 pub fn open_input<P: AsRef<path>>(p: P) -> res<input<io::BufReader<std::fs::File>>> {
@@ -1291,7 +1015,7 @@ pub fn open_input<P: AsRef<path>>(p: P) -> res<input<io::BufReader<std::fs::File
 /// writes text or bytes to a file, replacing it.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
 ///     write_file("out.txt", "hello\n")
@@ -1305,7 +1029,7 @@ pub fn write_file<P: AsRef<path>, C: AsRef<[u8]>>(p: P, data: C) -> res<()> {
 /// adds text or bytes to the end of a file, creating it if needed.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
 ///     append_file("log.txt", "started\n")
@@ -1328,11 +1052,11 @@ pub fn append_file<P: AsRef<path>, C: AsRef<[u8]>>(p: P, data: C) -> res<()> {
 /// lists a folder, sorted by path.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
 ///     for f in list_dir(".")? {
-///         say!("{}", f.display())?;
+///         outln!("{}", f.display());
 ///     }
 ///     ok(())
 /// }
@@ -1351,7 +1075,7 @@ pub fn list_dir<P: AsRef<path>>(p: P) -> res<vec<pathbuf>> {
 /// creates a folder and any missing parents. it is fine if it exists.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
 ///     make_dir("out/reports")
@@ -1365,7 +1089,7 @@ pub fn make_dir<P: AsRef<path>>(p: P) -> res<()> {
 /// removes a file, or a folder with everything in it. a missing path is an error.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
 ///     remove("old.txt")
@@ -1385,7 +1109,7 @@ pub fn remove<P: AsRef<path>>(p: P) -> res<()> {
 /// copies a file.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
 ///     copy_file("a.txt", "b.txt")
@@ -1396,6 +1120,119 @@ pub fn copy_file<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
     std::fs::copy(from, to.as_ref())
         .map(|_| ())
         .or_else(|e| io_fail("copy", from, e))
+}
+
+/// moves or renames a file, replacing the destination. works across drives.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// fn main() -> res<()> {
+///     move_file("a.txt", "old/a.txt")
+/// }
+/// ```
+pub fn move_file<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
+    let (from, to) = (from.as_ref(), to.as_ref());
+    if from.is_dir() {
+        throw!(
+            "cannot move '{}': it is a folder, use move_dir",
+            from.display()
+        );
+    }
+    match std::fs::rename(from, to) {
+        ok(()) => ok(()),
+        err(e) if other_drive(&e) => {
+            copy_file(from, to)?;
+            remove(from)
+        }
+        err(e) => io_fail("move", from, e),
+    }
+}
+
+/// copies a folder with everything in it. existing files are replaced.
+///
+/// links to files are copied as normal files. links to folders are an error.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// fn main() -> res<()> {
+///     copy_dir("assets", "backup/assets")
+/// }
+/// ```
+pub fn copy_dir<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
+    let (from, to) = (from.as_ref(), to.as_ref());
+    if !from.is_dir() {
+        throw!("cannot copy '{}': not a folder", from.display());
+    }
+    // copying a folder into itself would never end
+    let source = from.canonicalize().or_else(|e| io_fail("copy", from, e))?;
+    let target = to.ancestors().find_map(|a| {
+        let a = if a.as_os_str().is_empty() {
+            path::new(".")
+        } else {
+            a
+        };
+        a.canonicalize().ok()
+    });
+    if target.is_some_and(|t| t.starts_with(&source)) {
+        throw!("cannot copy '{}' into itself", from.display());
+    }
+    copy_tree(from, to)
+}
+
+fn copy_tree(from: &path, to: &path) -> res<()> {
+    make_dir(to)?;
+    for p in list_dir(from)? {
+        let name = match p.file_name() {
+            some(n) => n,
+            none => continue,
+        };
+        let dest = to.join(name);
+        let kind = std::fs::symlink_metadata(&p).or_else(|e| io_fail("copy", &p, e))?;
+        if kind.is_dir() {
+            copy_tree(&p, &dest)?;
+        } else if p.is_dir() {
+            throw!("cannot copy '{}': it is a link to a folder", p.display());
+        } else {
+            copy_file(&p, &dest)?;
+        }
+    }
+    ok(())
+}
+
+/// moves or renames a folder. works across drives, where the destination must
+/// not exist yet.
+///
+/// ```no_run
+/// use tidify::import::*;
+///
+/// fn main() -> res<()> {
+///     move_dir("build", "old/build")
+/// }
+/// ```
+pub fn move_dir<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
+    let (from, to) = (from.as_ref(), to.as_ref());
+    if !from.is_dir() {
+        throw!("cannot move '{}': not a folder", from.display());
+    }
+    match std::fs::rename(from, to) {
+        ok(()) => ok(()),
+        err(e) if other_drive(&e) => {
+            if to.exists() {
+                throw!("cannot move to '{}': it already exists", to.display());
+            }
+            copy_dir(from, to)?;
+            remove(from)
+        }
+        err(e) => io_fail("move", from, e),
+    }
+}
+
+/// true when a rename failed because the two paths are on different drives.
+fn other_drive(e: &io::Error) -> bool {
+    let code = if cfg!(windows) { 17 } else { 18 };
+    e.raw_os_error() == some(code)
 }
 
 /// true if the path exists.
@@ -1416,7 +1253,7 @@ pub fn is_dir<P: AsRef<path>>(p: P) -> bool {
 /// the last part of a path: `a/b.txt` gives `b.txt`.
 ///
 /// ```
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// assert_eq!(file_name("a/b.txt"), some(string::from("b.txt")));
 /// ```
@@ -1429,7 +1266,7 @@ pub fn file_name<P: AsRef<path>>(p: P) -> option<string> {
 /// the file name without its extension: `a/b.txt` gives `b`.
 ///
 /// ```
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// assert_eq!(file_stem("a/b.txt"), some(string::from("b")));
 /// ```
@@ -1442,7 +1279,7 @@ pub fn file_stem<P: AsRef<path>>(p: P) -> option<string> {
 /// the extension without the dot: `a/b.txt` gives `txt`.
 ///
 /// ```
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// assert_eq!(file_ext("a/b.txt"), some(string::from("txt")));
 /// assert_eq!(file_ext("a/b"), none);
@@ -1456,7 +1293,7 @@ pub fn file_ext<P: AsRef<path>>(p: P) -> option<string> {
 /// the folder part of a path: `a/b.txt` gives `a`. `none` when there is none.
 ///
 /// ```
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// assert_eq!(parent_dir("a/b.txt"), some(pathbuf::from("a")));
 /// assert_eq!(parent_dir("b.txt"), none);
@@ -1471,7 +1308,7 @@ pub fn parent_dir<P: AsRef<path>>(p: P) -> option<pathbuf> {
 /// joins two paths.
 ///
 /// ```
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// assert_eq!(join_path("a", "b.txt"), pathbuf::from("a").join("b.txt"));
 /// ```
@@ -1482,10 +1319,11 @@ pub fn join_path<A: AsRef<path>, B: AsRef<path>>(a: A, b: B) -> pathbuf {
 /// the program arguments, without the program name.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
-///     say!("{}", args().len())
+///     outln!("{}", args().len());
+///     ok(())
 /// }
 /// ```
 pub fn args() -> vec<string> {
@@ -1498,88 +1336,45 @@ pub fn args() -> vec<string> {
 /// reads program argument `n` (counting from 1) and parses it.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
 ///     let n: u32 = arg(1)?;
-///     say!("{}", n)
+///     outln!("{}", n);
+///     ok(())
 /// }
 /// ```
 pub fn arg<T: val>(n: usize) -> res<T> {
     if n == 0 {
-        fail!("arguments start at 1");
+        throw!("arguments start at 1");
     }
     match std::env::args_os().nth(n) {
         some(a) => T::from_text(&a.to_string_lossy()).ctx_with(|| format!("argument {}", n)),
-        none => fail!("missing argument {}", n),
+        none => throw!("missing argument {}", n),
     }
 }
 
-/// reads an environment variable. `none` if it is missing or not valid unicode.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// if let some(h) = env_get("HOME") {
-///     println!("{}", h);
-/// }
-/// ```
-pub fn env_get(name: &str) -> option<string> {
-    std::env::var(name).ok()
-}
-
-/// reads an environment variable, or returns a default.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// let host = env_or("HOST", "localhost");
-/// ```
-pub fn env_or(name: &str, default: &str) -> string {
-    env_get(name).unwrap_or_else(|| default.to_string())
-}
-
-/// reads an environment variable. a missing one is an error naming it.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let key = env_need("API_KEY")?;
-///     say!("{}", key.len())
-/// }
-/// ```
-pub fn env_need(name: &str) -> res<string> {
-    match std::env::var(name) {
-        ok(v) => ok(v),
-        err(std::env::VarError::NotPresent) => fail!("missing env var '{}'", name),
-        err(std::env::VarError::NotUnicode(_)) => {
-            fail!("env var '{}' is not valid unicode", name)
+/// backs [`env_get!`], not public api.
+#[doc(hidden)]
+pub fn __env(name: &str, fallback: option<&str>) -> res<string> {
+    match (std::env::var(name), fallback) {
+        (ok(v), _) => ok(v),
+        (err(std::env::VarError::NotPresent), some(d)) => ok(d.to_string()),
+        (err(std::env::VarError::NotPresent), none) => throw!("missing env var '{}'", name),
+        (err(std::env::VarError::NotUnicode(_)), _) => {
+            throw!("env var '{}' is not valid unicode", name)
         }
     }
-}
-
-/// reads an environment variable and parses it.
-///
-/// ```no_run
-/// use tidify::prelude::*;
-///
-/// fn main() -> res<()> {
-///     let port: u16 = env_val("PORT")?;
-///     say!("{}", port)
-/// }
-/// ```
-pub fn env_val<T: val>(name: &str) -> res<T> {
-    T::from_text(&env_need(name)?).ctx_with(|| format!("env var '{}'", name))
 }
 
 /// the current working folder.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
-///     say!("{}", cwd()?.display())
+///     outln!("{}", cwd()?.display());
+///     ok(())
 /// }
 /// ```
 pub fn cwd() -> res<pathbuf> {
@@ -1589,11 +1384,12 @@ pub fn cwd() -> res<pathbuf> {
 /// ends the program with a status code.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// exit(2);
 /// ```
 pub fn exit(code: i32) -> ! {
+    flush_out();
     std::process::exit(code)
 }
 
@@ -1601,25 +1397,26 @@ pub fn exit(code: i32) -> ! {
 /// a failed start or a non zero status is an error, with stderr as the message.
 ///
 /// ```no_run
-/// use tidify::prelude::*;
+/// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
 ///     let v = cmd("git", &["rev-parse", "HEAD"])?;
-///     say!("{}", v)
+///     outln!("{}", v);
+///     ok(())
 /// }
 /// ```
 pub fn cmd(program: &str, args: &[&str]) -> res<string> {
     let o = match std::process::Command::new(program).args(args).output() {
         ok(o) => o,
-        err(e) => fail!("cannot run '{}': {}", program, e),
+        err(e) => throw!("cannot run '{}': {}", program, e),
     };
     if !o.status.success() {
         let se = string::from_utf8_lossy(&o.stderr);
         let se = se.trim();
         if se.is_empty() {
-            fail!("'{}' failed: {}", program, o.status);
+            throw!("'{}' failed: {}", program, o.status);
         }
-        fail!("'{}' failed: {}", program, se);
+        throw!("'{}' failed: {}", program, se);
     }
     ok(string::from_utf8_lossy(&o.stdout).trim_end().to_string())
 }
@@ -1627,8 +1424,8 @@ pub fn cmd(program: &str, args: &[&str]) -> res<string> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::import::{boxed, btreemap, btreeset, hashmap, hashset, vecdeque};
     use std::io::Cursor;
-    use std::time::Instant;
 
     fn inp<B: AsRef<[u8]>>(b: B) -> input<Cursor<B>> {
         input::new(Cursor::new(b))
@@ -1681,7 +1478,6 @@ mod tests {
         assert!(parse::<char>("xy").is_err());
         assert!(parse::<char>("").is_err());
         assert!(parse::<char>("  ").is_err());
-        assert_eq!(inp(" \nx\n").ask::<char>("").unwrap(), ' ');
     }
 
     #[test]
@@ -1738,19 +1534,6 @@ mod tests {
     }
 
     #[test]
-    fn pairs() {
-        let (k, v): (string, i32) = pair("key=42", "=").unwrap();
-        assert_eq!((k.as_str(), v), ("key", 42));
-        let (a, b): (i32, f64) = pair("1 : 2.5", ":").unwrap();
-        assert_eq!((a, b), (1, 2.5));
-        assert!(pair::<i32, i32>("12", "=").is_err());
-        assert!(pair::<i32, i32>("a=1", "=").is_err());
-        assert!(pair::<i32, i32>("1=2", "").is_err());
-        let (x, y): (string, string) = pair("a=b=c", "=").unwrap();
-        assert_eq!((x.as_str(), y.as_str()), ("a", "b=c"));
-    }
-
-    #[test]
     fn long_input_is_cut_in_messages() {
         let m = msg(parse::<i32>(&"x".repeat(500)));
         assert!(m.len() < 150, "{}", m.len());
@@ -1765,10 +1548,6 @@ mod tests {
         assert!(m.contains("..."));
         assert_eq!(parse::<string>("héllo").unwrap(), "héllo");
         assert_eq!(parse::<vec<string>>("é ü").unwrap(), vec!["é", "ü"]);
-        let mut i = inp("é ü\nñ");
-        assert_eq!(i.tok::<string>().unwrap(), "é");
-        assert_eq!(i.line().unwrap(), "ü");
-        assert_eq!(i.tok::<string>().unwrap(), "ñ");
     }
 
     #[test]
@@ -1808,10 +1587,10 @@ mod tests {
     }
 
     #[test]
-    fn fail_macro() {
+    fn throw_macro() {
         fn boom(n: i32) -> res<i32> {
             if n > 0 {
-                fail!("bad {}", n);
+                throw!("bad {}", n);
             }
             ok(n)
         }
@@ -1820,208 +1599,123 @@ mod tests {
     }
 
     #[test]
-    fn scan_types() {
-        let _one: fn() -> res<i32> = || scan!(i32);
-        let _one_comma: fn() -> res<i32> = || scan!(i32,);
-        let _two: fn() -> res<(i32, string)> = || scan!(i32, string);
-        let _three: fn() -> res<(u8, u8, f64)> = || scan!(u8, u8, f64,);
+    fn first_value_only() {
+        let mut i = inp("10 20\n\n  \n 2.5 x\r\nbob smith\ny z\nyes\n");
+        assert_eq!(i.int().unwrap(), 10);
+        assert_eq!(i.flt().unwrap(), 2.5);
+        assert_eq!(i.str().unwrap(), "bob");
+        assert_eq!(i.chr().unwrap(), 'y');
+        assert!(i.scan::<bool>().unwrap());
+        assert_eq!(msg(i.int()), "end of input");
     }
 
     #[test]
-    fn aliases_do_not_break_std() {
-        let v: vec<i32> = vec![1, 2];
-        let o: option<i32> = some(1);
-        let r: result<i32, string> = ok(2);
-        let mut m: hashmap<string, i32> = hashmap::new();
-        m.insert(string::from("a"), 1);
-        assert_eq!(v.len() + m.len(), 3);
-        assert_eq!(o, some(1));
-        assert_eq!(r, ok(2));
-        assert_eq!(none::<i32>, None);
+    fn bad_value_drops_its_line() {
+        let mut i = inp("x 5\n6\nab\n");
+        assert!(i.int().is_err());
+        assert_eq!(i.int().unwrap(), 6);
+        assert!(i.chr().is_err());
     }
 
     #[test]
-    fn tokens_and_lines() {
-        let mut i = inp("3 4\nrest of it\n\nlast");
-        assert_eq!(i.tok::<string>().unwrap(), "3");
-        assert_eq!(i.tok::<string>().unwrap(), "4");
-        assert_eq!(i.line().unwrap(), "rest of it");
-        assert_eq!(i.line().unwrap(), "");
-        assert_eq!(i.line().unwrap(), "last");
-        assert!(i.line().is_err());
-        assert!(i.tok::<string>().is_err());
-    }
-
-    #[test]
-    fn typed_tokens() {
-        let mut i = inp("5 -2 3.5 yes x\n");
-        assert_eq!(i.tok::<u8>().unwrap(), 5);
-        assert_eq!(i.tok::<i32>().unwrap(), -2);
-        assert_eq!(i.tok::<f64>().unwrap(), 3.5);
-        assert!(i.tok::<bool>().unwrap());
-        assert_eq!(i.tok::<char>().unwrap(), 'x');
-        assert_eq!(msg(i.tok::<i32>()), "end of input");
-    }
-
-    #[test]
-    fn line_after_partial_token_line() {
-        let mut i = inp("name: John Smith\nnext\n");
-        assert_eq!(i.tok::<string>().unwrap(), "name:");
-        assert_eq!(i.line().unwrap(), "John Smith");
-        assert_eq!(i.line().unwrap(), "next");
-    }
-
-    #[test]
-    fn fresh_line_keeps_spaces() {
-        let mut i = inp("  a b  \n   \n");
-        assert_eq!(i.line().unwrap(), "  a b  ");
-        assert_eq!(i.line().unwrap(), "   ");
-    }
-
-    #[test]
-    fn more_then_line_keeps_spaces() {
-        let mut i = inp("\n  hello world  \nnext");
-        assert!(i.more().unwrap());
-        assert_eq!(i.line().unwrap(), "  hello world  ");
-        assert_eq!(i.line().unwrap(), "next");
-        let mut i = inp("  a b\n");
-        assert!(i.more().unwrap());
-        assert_eq!(i.lines().unwrap(), vec!["  a b"]);
-    }
-
-    #[test]
-    fn peek_does_not_consume() {
-        let mut i = inp("  7 8\n");
-        assert_eq!(i.peek::<i32>().unwrap(), 7);
-        assert_eq!(i.peek::<i32>().unwrap(), 7);
-        assert_eq!(i.tok::<i32>().unwrap(), 7);
-        assert_eq!(i.peek::<string>().unwrap(), "8");
-        assert_eq!(i.tok::<i32>().unwrap(), 8);
-        assert_eq!(msg(i.peek::<i32>()), "end of input");
-        let mut i = inp("  x y\n");
-        assert_eq!(i.peek::<string>().unwrap(), "x");
-        assert_eq!(i.line().unwrap(), "  x y");
-    }
-
-    #[test]
-    fn failed_token_is_consumed() {
-        let mut i = inp("x 5\n");
-        assert!(i.tok::<i32>().is_err());
-        assert_eq!(i.tok::<i32>().unwrap(), 5);
-        let mut i = inp("x 5\n");
-        assert!(i.peek::<i32>().is_err());
-        assert!(i.peek::<i32>().is_err());
-        assert_eq!(i.peek::<string>().unwrap(), "x");
-    }
-
-    #[test]
-    fn crlf_and_missing_final_newline() {
-        let mut i = inp("a b\r\nc\r\nlast");
-        assert_eq!(i.tok::<string>().unwrap(), "a");
-        assert_eq!(i.tok::<string>().unwrap(), "b");
-        assert_eq!(i.tok::<string>().unwrap(), "c");
-        assert_eq!(i.line().unwrap(), "last");
-        assert!(i.line().is_err());
-    }
-
-    #[test]
-    fn tokens_skip_blank_lines() {
-        let mut i = inp("\n\n  \n 5\n");
-        assert_eq!(i.tok::<i32>().unwrap(), 5);
-        assert!(i.tok::<i32>().is_err());
-    }
-
-    #[test]
-    fn empty_input() {
-        let mut i = inp("");
-        assert!(i.tok::<string>().is_err());
-        assert!(i.line().is_err());
-        assert!(i.lines().unwrap().is_empty());
-        assert!(i.all::<i32>().unwrap().is_empty());
-        assert!(!i.more().unwrap());
-        assert_eq!(i.text().unwrap(), "");
-    }
-
-    #[test]
-    fn lines_collects_rest() {
-        let mut i = inp("x y\nz\n\nw\n");
-        assert_eq!(i.tok::<string>().unwrap(), "x");
-        assert_eq!(i.lines().unwrap(), vec!["y", "z", "", "w"]);
-        assert!(i.lines().unwrap().is_empty());
-    }
-
-    #[test]
-    fn lines_n_and_text() {
-        let mut i = inp("a\nb\nc\nd");
-        assert_eq!(i.lines_n(2).unwrap(), vec!["a", "b"]);
-        assert_eq!(i.text().unwrap(), "c\nd");
-        let mut i = inp("a\nb");
-        assert!(i.lines_n(3).is_err());
-    }
-
-    #[test]
-    fn toks_reads_n() {
-        let mut i = inp("1 2\n3 4");
-        assert_eq!(i.toks::<i32>(3).unwrap(), vec![1, 2, 3]);
-        assert!(i.toks::<i32>(2).is_err());
-        let mut i = inp("");
-        assert!(i.toks::<i32>(0).unwrap().is_empty());
-    }
-
-    #[test]
-    fn all_collects_rest() {
-        let mut i = inp("1 2\n3\n\n4 5");
-        assert_eq!(i.tok::<i32>().unwrap(), 1);
-        assert_eq!(i.all::<i32>().unwrap(), vec![2, 3, 4, 5]);
-        let mut i = inp("1 x\n");
-        assert!(msg(i.all::<i32>()).contains("item 2"));
-    }
-
-    #[test]
-    fn more_reads_ahead() {
-        let mut i = inp("  \n\n 5\n");
-        assert!(i.more().unwrap());
-        assert_eq!(i.tok::<i32>().unwrap(), 5);
-        assert!(!i.more().unwrap());
+    fn full_lines_and_text() {
+        let mut i = inp("1 2\n  a b  \n\nc\r\nlast");
+        assert_eq!(i.int().unwrap(), 1);
+        assert_eq!(i.scanln().unwrap(), "  a b  ");
+        assert_eq!(i.scanln().unwrap(), "");
+        assert_eq!(i.scanlns().unwrap(), vec!["c", "last"]);
+        assert!(i.scanln().is_err());
+        assert!(i.scanlns().unwrap().is_empty());
+        assert_eq!(inp("a\nb\n").scantxt().unwrap(), "a\nb");
+        assert_eq!(inp("").scantxt().unwrap(), "");
     }
 
     #[test]
     fn invalid_utf8_is_an_error() {
-        let mut i = inp(vec![0xff, 0xfe, b'\n']);
-        assert!(i.line().is_err());
+        assert!(inp(vec![0xff, 0xfe, b'\n']).scanln().is_err());
     }
 
     #[test]
-    fn ask_and_retry() {
-        assert_eq!(inp("42\n").ask::<i32>("? ").unwrap(), 42);
-        assert_eq!(inp("abc\n 8 \n").retry::<i32>("? ").unwrap(), 8);
-        assert_eq!(msg(inp("abc\n").retry::<i32>("? ")), "end of input");
+    fn asks_again() {
+        assert_eq!(inp("abc\n\n 8 9\n").reint("").unwrap(), 8);
+        assert_eq!(inp("x\n1.5\n").reflt("").unwrap(), 1.5);
+        assert_eq!(inp("\nbob x\n").restr("").unwrap(), "bob");
+        assert_eq!(inp("ab\nc\n").rechr("").unwrap(), 'c');
+        assert_eq!(inp("-1\n3\n").rescan::<u8>("").unwrap(), 3);
+        assert_eq!(msg(inp("abc\n").reint("")), "end of input");
+    }
+
+    /// an empty folder for one test.
+    fn scratch(name: &str) -> pathbuf {
+        let d = std::env::temp_dir().join(format!("tidify_{}_{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        make_dir(&d).unwrap();
+        d
     }
 
     #[test]
-    fn retry_with_check() {
-        let mut calls = 0;
-        let n: i32 = inp("abc\n-5\n7\n")
-            .retry_with("n: ", |n| {
-                calls += 1;
-                if *n < 0 {
-                    fail!("negative");
-                }
-                ok(())
-            })
-            .unwrap();
-        assert_eq!(n, 7);
-        assert_eq!(calls, 2);
+    fn copy_and_move() {
+        let d = scratch("move");
+        let a = d.join("a");
+        make_dir(a.join("sub")).unwrap();
+        write_file(a.join("sub/f.txt"), "hi").unwrap();
+
+        copy_dir(&a, d.join("b")).unwrap();
+        assert_eq!(read_file(d.join("b/sub/f.txt")).unwrap(), "hi");
+        assert!(a.exists());
+
+        move_dir(d.join("b"), d.join("c")).unwrap();
+        assert!(!d.join("b").exists() && d.join("c/sub/f.txt").is_file());
+
+        move_file(d.join("c/sub/f.txt"), d.join("g.txt")).unwrap();
+        assert!(!d.join("c/sub/f.txt").exists());
+        assert_eq!(read_file(d.join("g.txt")).unwrap(), "hi");
+
+        assert!(move_file(&a, d.join("x")).is_err());
+        assert!(move_dir(d.join("g.txt"), d.join("x")).is_err());
+        assert!(copy_dir(d.join("g.txt"), d.join("x")).is_err());
+        assert!(copy_dir(&a, a.join("inside/deeper")).is_err());
+        assert!(copy_dir(&a, &a).is_err());
+        assert!(!a.join("inside").exists());
+        remove(&d).unwrap();
     }
 
     #[test]
-    fn long_line_is_linear() {
-        let text = "1 ".repeat(300_000);
-        let t = Instant::now();
-        let v = inp(text.as_str()).all::<u32>().unwrap();
-        assert_eq!(v.len(), 300_000);
-        let v = inp(text.as_str()).toks::<u32>(300_000).unwrap();
-        assert_eq!(v.len(), 300_000);
-        assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+    fn map_from_lines() {
+        let mut i = inp("ana 20 extra\n\nben 31\nana 22\nnext\n");
+        let m: hashmap<string, u32> = i.scanmap(3).unwrap();
+        assert_eq!(m.len(), 2);
+        assert_eq!((m["ana"], m["ben"]), (22, 31));
+        assert_eq!(i.str().unwrap(), "next");
+        assert!(inp("solo\n")
+            .scanmap::<string, u32, hashmap<_, _>>(1)
+            .is_err());
+        assert!(inp("a x\n")
+            .scanmap::<string, u32, hashmap<_, _>>(1)
+            .is_err());
+        assert!(inp("a 1\n")
+            .scanmap::<string, u32, hashmap<_, _>>(2)
+            .is_err());
+        assert!(inp("")
+            .scanmap::<string, u32, hashmap<_, _>>(0)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn rows_and_maps_of_any_kind() {
+        let mut i = inp("3 1 3\n3 1 3\n3 1 3\n3 1 3\n\n1 x\nb 2\na 1\n");
+        let v: vec<u8> = i.scanrow().unwrap();
+        let h: hashset<u8> = i.scanrow().unwrap();
+        let b: btreeset<u8> = i.scanrow().unwrap();
+        let q: vecdeque<u8> = i.scanrow().unwrap();
+        assert_eq!(v, [3, 1, 3]);
+        assert_eq!(h.len(), 2);
+        assert_eq!(join(b, " "), "1 3");
+        assert_eq!(join(q, " "), "3 1 3");
+        assert!(i.scanrow::<u8, vec<u8>>().unwrap().is_empty());
+        assert!(msg(i.scanrow::<u8, vec<u8>>()).contains("item 2"));
+        let m: btreemap<string, u8> = i.scanmap(2).unwrap();
+        assert_eq!(join(m.keys(), " "), "a b");
     }
 }

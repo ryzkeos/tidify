@@ -1,25 +1,12 @@
-//! tests for the global stdin functions.
+//! tests for the global stdin functions and printing.
 //!
 //! stdin is process wide, so each scenario runs in a child process: this test
 //! binary starts itself, runs only the `child` test with a mode in an env var,
 //! and the parent feeds it input and checks what it printed.
 
-#![allow(non_camel_case_types)]
-
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use tidify::prelude::*;
-
-struct id(u32);
-
-impl std::str::FromStr for id {
-    type Err = std::num::ParseIntError;
-    fn from_str(s: &str) -> Result<id, Self::Err> {
-        s.parse().map(id)
-    }
-}
-
-val_from_str!(id);
+use tidify::import::*;
 
 const MODE: &str = "TIDIFY_CHILD_MODE";
 
@@ -30,81 +17,81 @@ fn child() {
         Err(_) => return,
     };
     match mode.as_str() {
-        "tokens" => {
-            let (a, b) = scan!(i32, i32).unwrap();
-            let name = scan!(string).unwrap();
-            let rest = line().unwrap();
-            let next = line().unwrap();
-            let more_left = more().unwrap();
-            println!(
-                "\nOUT:{} {} {} [{}] [{}] {}",
-                a, b, name, rest, next, more_left
-            );
-        }
-        "mix" => {
-            let first = line().unwrap();
-            let mut second = string::new();
-            std::io::stdin().read_line(&mut second).unwrap();
-            let third = line().unwrap();
-            println!("\nOUT:{}|{}|{}", first, second.trim_end(), third);
-        }
-        "all" => {
-            let head: i64 = tok().unwrap();
-            let peeked = peek::<i64>().unwrap();
-            let rest: vec<i64> = all().unwrap();
-            let none_left = lines().unwrap().len();
-            println!("\nOUT:{} {} {:?} {}", head, peeked, rest, none_left);
-        }
-        "eof" => {
-            let a = msg(tok::<i32>());
-            let b = msg(line());
-            let c = more().unwrap();
-            println!("\nOUT:{}|{}|{}", a, b, c);
-        }
-        "retry" => {
-            let n: i32 = retry_with("n: ", |n| {
-                if *n < 0 {
-                    fail!("negative");
-                }
-                ok(())
-            })
-            .unwrap();
-            println!("\nOUT:{}", n);
+        "scan" => {
+            let a = int().unwrap();
+            let b = flt().unwrap();
+            let c = str().unwrap();
+            let d = chr().unwrap();
+            let e: u8 = scan().unwrap();
+            let line = scanln().unwrap();
+            let rest = scanlns().unwrap();
+            outln!("\nOUT:{} {} {} {} {} [{}] {:?}", a, b, c, d, e, line, rest);
         }
         "ask" => {
-            let name: string = ask("name: ").unwrap();
-            let age: u8 = ask("age: ").unwrap();
-            let who: id = ask("id: ").unwrap();
-            println!("\nOUT:{}|{}|{}", name, age, who.0);
+            let a = reint("a: ").unwrap();
+            let b = reflt("b: ").unwrap();
+            let c = restr("c: ").unwrap();
+            let d = rechr("d: ").unwrap();
+            let e: bool = rescan("e: ").unwrap();
+            let text = scantxt().unwrap();
+            outln!("\nOUT:{} {} {} {} {} {:?}", a, b, c, d, e, text);
         }
-        "text" => {
-            let n: usize = tok().unwrap();
-            let rows = lines_n(n).unwrap();
-            let rest = text().unwrap();
-            println!("\nOUT:{:?}|{:?}", rows, rest);
+        "print" => {
+            outln!();
+            out!("OUT:{}", 1);
+            outln!(" {}", 2);
+            errln!("warn {}", 3);
+        }
+        "flood" => {
+            for i in 0..1_000_000 {
+                outln!("{}", i);
+            }
+            std::process::exit(7);
+        }
+        "run" => run(|| {
+            outln!("OUT:1");
+            errln!("middle");
+            out!("OUT:");
+            outln!("{}", int()?);
+            outln!("OUT:{}", scanln()?);
+            outln!("OUT:last");
+            exit(0)
+        }),
+        "run_error" => run(|| {
+            outln!("OUT:kept");
+            throw!("boom");
+        }),
+        "run_panic" => run(|| {
+            outln!("OUT:kept");
+            panic!("oh no");
+        }),
+        "run_flood" => {
+            run(|| {
+                for i in 0..1_000_000 {
+                    outln!("{}", i);
+                }
+                ok(())
+            });
+            std::process::exit(7);
         }
         other => panic!("unknown mode {}", other),
     }
 }
 
-fn msg<T>(r: res<T>) -> string {
-    match r {
-        ok(_) => string::new(),
-        err(e) => e.0,
-    }
-}
-
-/// runs one scenario. returns the OUT lines and stderr.
-fn run(mode: &str, input: &str) -> (vec<string>, string) {
-    let exe = std::env::current_exe().unwrap();
-    let mut child = Command::new(exe)
+fn spawn(mode: &str) -> std::process::Child {
+    Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "child", "--nocapture", "--test-threads=1"])
         .env(MODE, mode)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+/// runs one scenario. returns the OUT lines and stderr.
+fn check(mode: &str, input: &str) -> (vec<string>, string) {
+    let mut child = spawn(mode);
     child
         .stdin
         .take()
@@ -123,45 +110,76 @@ fn run(mode: &str, input: &str) -> (vec<string>, string) {
 }
 
 #[test]
-fn global_tokens_and_lines() {
-    let (o, _) = run("tokens", "3 4 bob loves rust\nnext line\n");
-    assert_eq!(o, ["3 4 bob [loves rust] [next line] false"]);
+fn global_scans() {
+    let (o, _) = check("scan", "1 9\n2.5 9\nbob x\nc d\n4 5\n  full line \nx\ny\n");
+    assert_eq!(o, ["1 2.5 bob c 4 [  full line ] [\"x\", \"y\"]"]);
 }
 
 #[test]
-fn global_works_with_std_stdin() {
-    let (o, _) = run("mix", "first\nsecond\nthird\n");
-    assert_eq!(o, ["first|second|third"]);
+fn global_asks_again() {
+    let (o, e) = check("ask", "no\n1\n2\nbob\nz\ny\nrest\n");
+    assert_eq!(o, ["1 2 bob z true \"rest\""]);
+    assert!(e.contains("cannot parse 'no' as i64"), "{}", e);
 }
 
 #[test]
-fn global_all_and_peek() {
-    let (o, _) = run("all", "1 2 3\n4 5\n");
-    assert_eq!(o, ["1 2 [2, 3, 4, 5] 0"]);
+fn printing() {
+    let (o, e) = check("print", "");
+    assert_eq!(o, ["1 2"]);
+    assert!(e.contains("warn 3"), "{}", e);
 }
 
 #[test]
-fn global_end_of_input() {
-    let (o, _) = run("eof", "");
-    assert_eq!(o, ["end of input|end of input|false"]);
+fn closed_pipe_ends_quietly() {
+    quiet_on_closed_pipe("flood");
 }
 
 #[test]
-fn global_retry_with() {
-    let (o, e) = run("retry", "abc\n-1\n9\n");
-    assert_eq!(o, ["9"]);
-    assert!(e.contains("negative"), "{}", e);
-    assert!(e.contains("cannot parse 'abc' as i32"), "{}", e);
+fn closed_pipe_ends_quietly_inside_run() {
+    quiet_on_closed_pipe("run_flood");
+}
+
+fn quiet_on_closed_pipe(mode: &str) {
+    let mut child = spawn(mode);
+    let mut out = child.stdout.take().unwrap();
+    // wait for the child's own output, past the test runner's header
+    let mut seen = vec::new();
+    let mut chunk = [0; 64];
+    while !string::from_utf8_lossy(&seen).contains("\n100\n") {
+        let n = out.read(&mut chunk).unwrap();
+        assert!(n > 0, "child stopped early");
+        seen.extend_from_slice(&chunk[..n]);
+    }
+    drop(out);
+    let done = child.wait_with_output().unwrap();
+    assert!(
+        done.status.success(),
+        "{:?} {}",
+        done.status,
+        string::from_utf8_lossy(&done.stderr)
+    );
+    assert!(done.stderr.is_empty());
 }
 
 #[test]
-fn global_ask() {
-    let (o, _) = run("ask", "  ada lovelace \n36\n 12 \n");
-    assert_eq!(o, ["  ada lovelace |36|12"]);
+fn run_writes_collected_output() {
+    let (o, _) = check("run", "5\nline\n");
+    assert_eq!(o, ["1", "5", "line", "last"]);
 }
 
 #[test]
-fn global_lines_n_and_text() {
-    let (o, _) = run("text", "2 \na\nb\nc\nd\n");
-    assert_eq!(o, ["[\"a\", \"b\"]|\"c\\nd\""]);
+fn run_keeps_output_on_error_and_panic() {
+    for (mode, message) in [("run_error", "error: boom"), ("run_panic", "oh no")] {
+        let out = spawn(mode).wait_with_output().unwrap();
+        assert!(!out.status.success());
+        let stdout = string::from_utf8_lossy(&out.stdout);
+        let stderr = string::from_utf8_lossy(&out.stderr);
+        assert!(stdout.contains("OUT:kept"), "{}", stdout);
+        // the test runner captures the panic message in its own report
+        assert!(
+            stderr.contains(message) || stdout.contains(message),
+            "{}",
+            stderr
+        );
+    }
 }

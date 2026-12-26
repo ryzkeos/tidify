@@ -6,16 +6,18 @@ tiny, forgiving input reading for rust.
 
 read numbers, words and lines from stdin with one call each. no setup, no boilerplate, and every error is a plain message.
 
-- `tok`, `toks`, `all`, `line`, `lines`, `text`, `more`, `peek` for reading
-- `ask`, `retry`, `retry_with` for prompts
-- `parse`, `split`, `pair` for strings you already have
-- `say!`, `put!`, `esay!`, `eput!`, `out`, `outln` print and return `res<()>`, so `?` works and a closed pipe (`./prog | head -1`) never panics
-- `ctx`, `ensure!`, `die!`, `run` for errors
-- `read_file`, `write_file`, `read_lines`, `open_input`, `list_dir`, `file_ext` and more for files and paths
-- `args`, `arg`, `env_or`, `env_val`, `cwd`, `cmd`, `exit` for process and env
-- `int`, `float`, `word`, `s!`, `join` as short forms
+- `scan`, `int`, `flt`, `str`, `chr` read the first value on a line
+- `rescan`, `reint`, `reflt`, `restr`, `rechr` prompt and ask again
+- `scanln`, `scanlns`, `scantxt` read one line, all lines or all text
+- `scanrow` reads one line into a `vec`, set or queue
+- `scanmap` reads `key value` lines into a `hashmap` or `btreemap`
+- `out!`, `outln!`, `errln!` that never panic on a closed pipe (`./prog | head -1`), and are fast inside `run`
+- `parse`, `split`, `join` for strings, `val_from_str!` for your own types
+- `throw!`, `run`, `.ctx`, `.ctx_with` for errors
+- file, folder and path helpers, including `copy_dir`, `move_dir` and `move_file`
+- `args`, `arg`, `env_get!`, `cwd`, `cmd`, `exit` for process and env
 - `input` reads from any `BufRead`, so your code can be tested with plain text
-- lowercase aliases for common std types in `prelude` (`vec`, `string`, `ok`, `err`, ...)
+- lowercase aliases for common std types in `import` (`vec`, `string`, `ok`, `err`, ...)
 - no dependencies, no unsafe code
 
 ## Installation
@@ -24,68 +26,52 @@ read numbers, words and lines from stdin with one call each. no setup, no boiler
 cargo add tidify
 ```
 
-minimum rust version: 1.63.
+minimum rust version: 1.70.
 
 ## Usage
 
 ```rust
-use tidify::prelude::*;
+use tidify::import::*;
 
-fn main() -> res<()> {
-    let n: usize = tok()?;
-    let nums: vec<i64> = toks(n)?;
-    let name = ask::<string>("name: ")?;
-    println!("{} {}", nums.iter().sum::<i64>(), name);
+fn app() -> res<()> {
+    let n = int()?;
+    let nums: vec<i64> = parse(&scanln()?)?;
+    let name = restr("name: ")?;
+    outln!("{} {} {}", n, nums.iter().sum::<i64>(), name);
     ok(())
+}
+
+fn main() {
+    run(app)
 }
 ```
 
-read several values at once:
+pick the type with `scan`:
 
 ```rust
-let (a, b) = scan!(i32, f64)?;
+let port: u16 = scan()?;
+```
+
+environment values, with or without a fallback:
+
+```rust
+let host = env_get!("HOST", "localhost")?;
+let key = env_get!("API_KEY")?; // error if missing
 ```
 
 test with plain text instead of stdin:
 
 ```rust
-let mut inp = input::new("3\n1 2 3\n".as_bytes());
-let n: usize = inp.tok()?;
-let nums: vec<i32> = inp.toks(n)?;
+let mut inp = input::new("3 4\n".as_bytes());
+assert_eq!(inp.int()?, 3); // the 4 is thrown away
 ```
-
-add your own types:
-
-```rust
-val_from_str!(std::net::IpAddr); // any type with FromStr
-```
-
-printing, errors, files, env:
-
-```rust
-use tidify::prelude::*;
-
-fn app() -> res<()> {
-    let path: string = arg(1)?;
-    let port: u16 = env_val("PORT")?;
-    let rows = read_lines(&path).ctx("loading rows")?;
-    ensure!(!rows.is_empty(), "{} is empty", path);
-    say!("{} rows, port {}", rows.len(), port)?;
-    say!("{}", join(&rows, ", "))
-}
-
-fn main() {
-    run(app) // prints `error: message` and exits with 1
-}
-```
-
-a closed pipe ends the program quietly by default. `on_pipe(pipe::error)` makes the print calls return an error instead. macro and function names are placeholders and may change.
 
 rules worth knowing:
 
-- tokens are split on any whitespace, across lines.
-- `line` returns the rest of the current line if tokens were already read from it, otherwise the next full line.
-- a token that fails to parse is still consumed. use `peek` to look first.
+- inside `run`, output to a pipe or file is written in large blocks. use `exit`, not `std::process::exit`, and do not mix `out!` with std `print!` there.
+- `scan`, `int`, `flt`, `str` and `chr` take the first value on a line and drop the rest. blank lines are skipped.
+- the `re` forms ask again on a bad or blank line.
+- for several values on one line, use `parse(&scanln()?)`.
 - `error` does not implement `std::error::Error`. it converts into `Box<dyn Error>` and works as the error of `fn main`.
 
 ## Credits
@@ -100,3 +86,4 @@ rules worth knowing:
 - v0.2: pipe safe output: `out`, `outln`, `on_pipe`
 - v0.2.1: `say!` family, error helpers, files and paths, process and env, short forms; removed the `println!` replacements
 - v0.2.2: author and repository moved to ryzkeos
+- v0.3.3: new, shorter names; scans read one value per line; added `copy_dir`, `move_dir`, `move_file`. minimum rust is now 1.70. breaks code written for v0.2
