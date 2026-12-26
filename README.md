@@ -1,6 +1,6 @@
 # tidify
 
-tiny, forgiving input reading for rust.
+tidy input handling for rust.
 
 ## About
 
