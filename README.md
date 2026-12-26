@@ -86,3 +86,4 @@ rules worth knowing:
 - v0.2: pipe safe output, `say!` macros, error helpers, file and path helpers, process and env helpers
 - v0.3: shorter names, one value per line for scans, `scanmap`, `scanrow`, faster output, `copy_dir`, `move_dir`, `move_file`. minimum rust is 1.70. breaks code written for v0.2
 - v0.3.1: fixed prompts from `print!` and `out!` not showing before input is read
+- v0.3.2: fixed `copy_file` emptying a file copied onto itself

@@ -1116,8 +1116,11 @@ pub fn remove<P: AsRef<path>>(p: P) -> res<()> {
 /// }
 /// ```
 pub fn copy_file<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
-    let from = from.as_ref();
-    std::fs::copy(from, to.as_ref())
+    let (from, to) = (from.as_ref(), to.as_ref());
+    if same_file(from, to) {
+        throw!("cannot copy '{}' onto itself", from.display());
+    }
+    std::fs::copy(from, to)
         .map(|_| ())
         .or_else(|e| io_fail("copy", from, e))
 }
@@ -1230,6 +1233,23 @@ pub fn move_dir<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
 }
 
 /// true when a rename failed because the two paths are on different drives.
+#[cfg(unix)]
+fn same_file(a: &path, b: &path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (ok(a), ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(a: &path, b: &path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (ok(a), ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 fn other_drive(e: &io::Error) -> bool {
     let code = if cfg!(windows) { 17 } else { 18 };
     e.raw_os_error() == some(code)

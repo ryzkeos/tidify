@@ -183,3 +183,12 @@ fn run_keeps_output_on_error_and_panic() {
         );
     }
 }
+
+#[test]
+fn copying_a_file_onto_itself_keeps_it() {
+    let p = std::env::temp_dir().join(format!("tidify_self_{}", std::process::id()));
+    write_file(&p, "hello").unwrap();
+    assert!(copy_file(&p, &p).is_err());
+    assert_eq!(read_file(&p).unwrap(), "hello");
+    std::fs::remove_file(&p).unwrap();
+}
