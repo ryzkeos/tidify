@@ -77,12 +77,12 @@ macro_rules! throw {
 /// ```
 /// use tidify::import::*;
 ///
-/// let host = env_get!("TIDIFY_DOC_HOST", "localhost").unwrap();
+/// let host = getenv!("TIDIFY_DOC_HOST", "localhost").unwrap();
 /// assert_eq!(host, "localhost");
-/// assert!(env_get!("TIDIFY_DOC_HOST").is_err());
+/// assert!(getenv!("TIDIFY_DOC_HOST").is_err());
 /// ```
 #[macro_export]
-macro_rules! env_get {
+macro_rules! getenv {
     ($name:expr $(,)?) => {
         $crate::__env($name, ::std::option::Option::None)
     };
@@ -201,9 +201,9 @@ pub mod import {
 
     pub use crate::context as _;
     pub use crate::{
-        append, arg, args, chr, cmd, copy_dir, cp, cwd, env_get, errln, error, exists, exit,
+        append, arg, args, chr, cmd, cpdir, cp, cwd, getenv, errln, error, exists, exit,
         file_ext, file_name, file_stem, flt, input, int, is_dir, is_file, join, join_path, ls,
-        mkdir, move_dir, mv, open_input, parent_dir, parse, read, readln, rechr, reflt, reint,
+        mkdir, mvdir, mv, open_input, parent_dir, parse, read, readln, rechr, reflt, reint,
         res, rescan, restr, rm, run, scan, scanln, scanlns, scanmap, scanrow, scantxt, split, str,
         throw, val, val_from_str, write,
     };
@@ -1158,7 +1158,7 @@ pub fn mv<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
     let (from, to) = (from.as_ref(), to.as_ref());
     if from.is_dir() {
         throw!(
-            "cannot move '{}': it is a folder, use move_dir",
+            "cannot move '{}': it is a folder, use mvdir",
             from.display()
         );
     }
@@ -1180,10 +1180,10 @@ pub fn mv<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
 /// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
-///     copy_dir("assets", "backup/assets")
+///     cpdir("assets", "backup/assets")
 /// }
 /// ```
-pub fn copy_dir<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
+pub fn cpdir<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
     let (from, to) = (from.as_ref(), to.as_ref());
     if !from.is_dir() {
         throw!("cannot copy '{}': not a folder", from.display());
@@ -1231,10 +1231,10 @@ fn copy_tree(from: &path, to: &path) -> res<()> {
 /// use tidify::import::*;
 ///
 /// fn main() -> res<()> {
-///     move_dir("build", "old/build")
+///     mvdir("build", "old/build")
 /// }
 /// ```
-pub fn move_dir<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
+pub fn mvdir<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
     let (from, to) = (from.as_ref(), to.as_ref());
     if !from.is_dir() {
         throw!("cannot move '{}': not a folder", from.display());
@@ -1245,7 +1245,7 @@ pub fn move_dir<A: AsRef<path>, B: AsRef<path>>(from: A, to: B) -> res<()> {
             if to.exists() {
                 throw!("cannot move to '{}': it already exists", to.display());
             }
-            copy_dir(from, to)?;
+            cpdir(from, to)?;
             rm(from)
         }
         err(e) => io_fail("move", from, e),
@@ -1394,7 +1394,7 @@ pub fn arg<T: val>(n: usize) -> res<T> {
     }
 }
 
-/// backs [`env_get!`], not public api.
+/// backs [`getenv!`], not public api.
 #[doc(hidden)]
 pub fn __env(name: &str, fallback: option<&str>) -> res<string> {
     match (std::env::var(name), fallback) {
@@ -1700,11 +1700,11 @@ mod tests {
         mkdir(a.join("sub")).unwrap();
         write(a.join("sub/f.txt"), "hi").unwrap();
 
-        copy_dir(&a, d.join("b")).unwrap();
+        cpdir(&a, d.join("b")).unwrap();
         assert_eq!(read(d.join("b/sub/f.txt")).unwrap(), "hi");
         assert!(a.exists());
 
-        move_dir(d.join("b"), d.join("c")).unwrap();
+        mvdir(d.join("b"), d.join("c")).unwrap();
         assert!(!d.join("b").exists() && d.join("c/sub/f.txt").is_file());
 
         mv(d.join("c/sub/f.txt"), d.join("g.txt")).unwrap();
@@ -1712,10 +1712,10 @@ mod tests {
         assert_eq!(read(d.join("g.txt")).unwrap(), "hi");
 
         assert!(mv(&a, d.join("x")).is_err());
-        assert!(move_dir(d.join("g.txt"), d.join("x")).is_err());
-        assert!(copy_dir(d.join("g.txt"), d.join("x")).is_err());
-        assert!(copy_dir(&a, a.join("inside/deeper")).is_err());
-        assert!(copy_dir(&a, &a).is_err());
+        assert!(mvdir(d.join("g.txt"), d.join("x")).is_err());
+        assert!(cpdir(d.join("g.txt"), d.join("x")).is_err());
+        assert!(cpdir(&a, a.join("inside/deeper")).is_err());
+        assert!(cpdir(&a, &a).is_err());
         assert!(!a.join("inside").exists());
         rm(&d).unwrap();
     }

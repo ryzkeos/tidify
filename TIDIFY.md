@@ -263,11 +263,11 @@ mkdir("out/logs")?;
 let items = ls(".")?;
 ```
 
-**`copy_dir`** copies a folder with everything inside. Files with the same name are replaced. A link to another folder stops it with an error. **`move_dir`** moves or renames a folder. When moving to another drive, the new folder must not exist yet.
+**`cpdir`** copies a folder with everything inside. Files with the same name are replaced. A link to another folder stops it with an error. **`mvdir`** moves or renames a folder. When moving to another drive, the new folder must not exist yet.
 
 ```rust
-copy_dir("out", "backup")?;
-move_dir("backup", "old_backup")?;
+cpdir("out", "backup")?;
+mvdir("backup", "old_backup")?;
 ```
 
 **`exists`**, **`is_file`** and **`is_dir`** answer `true` or `false`: is something there, is it a file, is it a folder.
@@ -301,17 +301,17 @@ let all_args = args();
 let n: u32 = arg(1)?;
 ```
 
-**`env_get!`** reads a variable. With a backup value, a missing variable gives the backup. Without one, a missing variable is an error. A value that is not valid text is always an error.
+**`getenv!`** reads a variable. With a backup value, a missing variable gives the backup. Without one, a missing variable is an error. A value that is not valid text is always an error.
 
 ```rust
-let host = env_get!("HOST", "localhost")?;
-let key = env_get!("API_KEY")?;
+let host = getenv!("HOST", "localhost")?;
+let key = getenv!("API_KEY")?;
 ```
 
 It gives text. To get another type, use `parse`.
 
 ```rust
-let port: u16 = parse(&env_get!("PORT", "8080")?)?;
+let port: u16 = parse(&getenv!("PORT", "8080")?)?;
 ```
 
 **`cwd`** gives the folder you are running from.

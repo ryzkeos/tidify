@@ -14,8 +14,8 @@ read numbers, words and lines from stdin with one call each. no setup, no boiler
 - `out!`, `outln!`, `errln!` that never panic on a closed pipe (`./prog | head -1`), and are fast inside `run`
 - `parse`, `split`, `join` for strings, `val_from_str!` for your own types
 - `throw!`, `run`, `.ctx`, `.ctx_with` for errors
-- file, folder and path helpers, including `copy_dir`, `move_dir` and `mv`
-- `args`, `arg`, `env_get!`, `cwd`, `cmd`, `exit` for process and env
+- file, folder and path helpers, including `cpdir`, `mvdir` and `mv`
+- `args`, `arg`, `getenv!`, `cwd`, `cmd`, `exit` for process and env
 - `input` reads from any `BufRead`, so your code can be tested with plain text
 - lowercase aliases for common std types in `import` (`vec`, `string`, `ok`, `err`, ...)
 - no dependencies, no unsafe code
@@ -55,8 +55,8 @@ let port: u16 = scan()?;
 environment values, with or without a fallback:
 
 ```rust
-let host = env_get!("HOST", "localhost")?;
-let key = env_get!("API_KEY")?; // error if missing
+let host = getenv!("HOST", "localhost")?;
+let key = getenv!("API_KEY")?; // error if missing
 ```
 
 test with plain text instead of stdin:
@@ -84,7 +84,7 @@ rules worth knowing:
 
 - v0.1: first release
 - v0.2: pipe safe output, `say!` macros, error helpers, file and path helpers, process and env helpers
-- v0.3: shorter names, one value per line for scans, `scanmap`, `scanrow`, faster output, `copy_dir`, `move_dir`, `move_file`. minimum rust is 1.70. breaks code written for v0.2
+- v0.3: shorter names, one value per line for scans, `scanmap`, `scanrow`, faster output, `cpdir`, `mvdir`, `move_file`. minimum rust is 1.70. breaks code written for v0.2
 - v0.3.1: fixed prompts from `print!` and `out!` not showing before input is read
 - v0.3.2: fixed `copy_file` emptying a file copied onto itself
 - v0.3.3: fixed `println!` output showing before earlier `outln!` output when piped
