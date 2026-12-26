@@ -1,4 +1,4 @@
-//! tidify: tiny, forgiving input reading for rust programs.
+//! tidify: tidy input handling for rust programs.
 //!
 //! ```
 //! use tidify::import::*;
