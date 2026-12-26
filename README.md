@@ -14,7 +14,7 @@ read numbers, words and lines from stdin with one call each. no setup, no boiler
 - `out!`, `outln!`, `errln!` that never panic on a closed pipe (`./prog | head -1`), and are fast inside `run`
 - `parse`, `split`, `join` for strings, `val_from_str!` for your own types
 - `throw!`, `run`, `.ctx`, `.ctx_with` for errors
-- file, folder and path helpers, including `copy_dir`, `move_dir` and `move_file`
+- file, folder and path helpers, including `copy_dir`, `move_dir` and `mv`
 - `args`, `arg`, `env_get!`, `cwd`, `cmd`, `exit` for process and env
 - `input` reads from any `BufRead`, so your code can be tested with plain text
 - lowercase aliases for common std types in `import` (`vec`, `string`, `ok`, `err`, ...)
@@ -68,7 +68,7 @@ assert_eq!(inp.int()?, 3); // the 4 is thrown away
 
 rules worth knowing:
 
-- inside `run`, output to a pipe or file is written in large blocks. use `exit`, not `std::process::exit`, and do not mix `out!` with std `print!` there.
+- inside `run`, output to a pipe or file is written in large blocks. use `exit`, not `std::process::exit`, and do not mix `out!` or `outln!` with std `print!` or `println!` there.
 - `scan`, `int`, `flt`, `str` and `chr` take the first value on a line and drop the rest. blank lines are skipped. `scan::<vec<_>>` takes the whole line.
 - the `re` forms ask again on a bad or blank line.
 - for several values on one line, use `parse(&scanln()?)`.
@@ -89,3 +89,4 @@ rules worth knowing:
 - v0.3.2: fixed `copy_file` emptying a file copied onto itself
 - v0.3.3: fixed `scan` returning only the first item for a `vec`
 - v0.3.4: fixed files starting with a BOM failing to parse
+- v0.3.5: shorter names: `read`, `write`, `append`, `ls`, `mkdir`, `rm`, `cp`, `mv`. the old names are gone
