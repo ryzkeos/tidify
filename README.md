@@ -1,6 +1,6 @@
-# tidify
+# TIDIFY
 
-tidy input handling for rust.
+Tidy Input Handling for Rust.
 
 ## About
 
